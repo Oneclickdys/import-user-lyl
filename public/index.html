@@ -1,0 +1,471 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Importador Libros y Libros</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #5d6675; --border: #dde1e7;
+    --accent: #2b59c3; --accent-text: #ffffff; --danger: #b42318; --danger-bg: #fdecea;
+    --ok: #1a7f37; --ok-bg: #e7f5ec; --warn: #9a6700; --warn-bg: #fff6dd;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171c; --card: #1d2128; --text: #e7eaf0; --muted: #9aa3b2; --border: #323844;
+      --accent: #6d94ff; --accent-text: #0d1117; --danger: #ff8b80; --danger-bg: #3a1d1b;
+      --ok: #6fd08c; --ok-bg: #16301f; --warn: #f2c94c; --warn-bg: #352c12;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 880px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 0 0 12px; }
+  p.lead { color: var(--muted); margin: 0 0 20px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 18px; margin-bottom: 16px; }
+  label.field { display: block; font-weight: 600; margin: 0 0 4px; }
+  .hint { color: var(--muted); font-size: 13px; margin: 2px 0 14px; }
+  input[type=file] { width: 100%; padding: 8px; border: 1px dashed var(--border); border-radius: 8px; background: var(--bg); color: var(--text); }
+  .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+  .mode { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; cursor: pointer; display: flex; gap: 8px; align-items: flex-start; }
+  .mode small { display: block; color: var(--muted); font-weight: 400; }
+  .mode:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+  .mode.live:has(input:checked) { border-color: var(--danger); box-shadow: 0 0 0 1px var(--danger) inset; }
+  .check { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 16px; }
+  .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+  button { font: inherit; font-weight: 600; border-radius: 8px; padding: 9px 16px; border: 1px solid var(--border); background: var(--card); color: var(--text); cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+  button.primary.live { background: var(--danger); border-color: var(--danger); color: #fff; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .msg { border-radius: 8px; padding: 10px 12px; margin-top: 14px; }
+  .msg.error { background: var(--danger-bg); color: var(--danger); }
+  .msg.ok { background: var(--ok-bg); color: var(--ok); }
+  .msg.warn { background: var(--warn-bg); color: var(--warn); }
+  progress { width: 100%; height: 14px; }
+  .counts { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+  .pill { border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px; font-size: 13px; }
+  .pill b { font-variant-numeric: tabular-nums; }
+  .pill.bad { border-color: var(--danger); color: var(--danger); }
+  .pill.good { border-color: var(--ok); color: var(--ok); }
+  .links a { color: var(--accent); margin-right: 14px; font-weight: 600; }
+  .table-wrap { overflow-x: auto; margin-top: 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  td.detail { word-break: break-word; color: var(--muted); }
+  .muted { color: var(--muted); }
+  @media (max-width: 560px) { .modes { grid-template-columns: 1fr; } }
+  header.top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+  header.top .who { color: var(--muted); font-size: 13px; display: flex; gap: 10px; align-items: center; }
+  header.top .who button { padding: 5px 12px; font-size: 13px; }
+  nav.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 16px; overflow-x: auto; }
+  nav.tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 8px 14px; color: var(--muted); }
+  nav.tabs button[aria-selected=true] { color: var(--text); border-bottom-color: var(--accent); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  input[type=number], select { font: inherit; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); width: 100%; }
+  .filelist { margin: 6px 0 0; padding: 0; list-style: none; font-size: 13px; color: var(--muted); }
+  .filelist li { padding: 2px 0; }
+  dl.kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; font-size: 14px; }
+  dl.kv dt { color: var(--muted); }
+  dl.kv dd { margin: 0; word-break: break-word; }
+  details summary { cursor: pointer; font-weight: 600; margin-bottom: 8px; }
+  @media (max-width: 560px) { .grid2 { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <header class="top">
+    <div>
+      <h1>Importador de usuarios · Libros y Libros</h1>
+      <div class="muted" id="server"></div>
+    </div>
+    <div class="who"><span id="me"></span><button id="logout" type="button" hidden>Salir</button></div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button type="button" role="tab" data-tab="import" aria-selected="true">Importar</button>
+    <button type="button" role="tab" data-tab="history" aria-selected="false">Historial</button>
+    <button type="button" role="tab" data-tab="settings" aria-selected="false">Configuración</button>
+  </nav>
+
+  <div id="persistWarn"></div>
+
+  <section data-panel="import">
+    <p class="lead">Sube uno o varios CSV de usuarios. Primero haz una <b>simulación</b>, revisa el informe y después lanza la <b>importación real</b>. Al final, <b>verifica</b>.</p>
+    <form id="form" class="card">
+      <label class="field" for="file">CSV de usuarios</label>
+      <input id="file" name="file" type="file" accept=".csv,.txt,text/csv" multiple required>
+      <ul id="fileList" class="filelist"></ul>
+      <p class="hint">Puedes seleccionar varios archivos: se procesan juntos y el informe indica de qué archivo es cada fila. Columnas en este orden: correo, Nombre, Apellido, Rol (Estudiante / Profesor / Docente), grupo ID (uno o varios separados por comas), Código de licencia, contraseña. La primera fila es la cabecera. Vale con comas, punto y coma o tabuladores.</p>
+
+      <div class="modes" role="radiogroup" aria-label="Modo">
+        <label class="mode"><input type="radio" name="mode" value="dry-run" checked><span>Simulación<small>No escribe nada. Valida filas, duplicados y colegios.</small></span></label>
+        <label class="mode live"><input type="radio" name="mode" value="live"><span>Importación real<small>Crea usuarios, los enlaza a sus grupos y canjea licencias.</small></span></label>
+      </div>
+
+      <label class="check"><input id="changePassword" type="checkbox" checked><span>Obligar a cambiar la contraseña en el primer acceso<br><small class="muted">Desmárcalo si el colegio debe entrar con la contraseña del CSV.</small></span></label>
+
+      <details>
+        <summary>Opciones avanzadas</summary>
+        <label class="field" for="schoolMap">Mapa de grupos a colegios solo para esta ejecución</label>
+        <input id="schoolMap" name="schoolMap" type="file" accept=".csv,text/csv">
+        <p class="hint">Normalmente déjalo vacío: se usa el mapa de la pestaña Configuración. Para añadir un colegio nuevo de forma permanente, súbelo allí.</p>
+      </details>
+
+      <div class="actions">
+        <button id="runImport" class="primary" type="submit">Simular importación</button>
+        <button id="runVerify" type="button">Verificar importación</button>
+      </div>
+      <div id="formMsg"></div>
+    </form>
+  </section>
+
+  <section data-panel="history" hidden>
+    <div class="card">
+      <h2>Ejecuciones</h2>
+      <div id="history" class="table-wrap"><span class="muted">Cargando…</span></div>
+      <p class="hint" id="historyHint"></p>
+    </div>
+  </section>
+
+  <section id="jobCard" class="card" hidden>
+    <h2 id="jobTitle">Ejecución</h2>
+    <div id="jobStatus" class="muted"></div>
+    <progress id="jobProgress" value="0" max="1"></progress>
+    <div id="jobCounts" class="counts"></div>
+    <div id="jobLinks" class="links"></div>
+    <div class="actions"><button id="cancelJob" type="button" hidden>Cancelar ejecución</button></div>
+    <div id="jobMsg"></div>
+    <div id="jobTable" class="table-wrap"></div>
+  </section>
+
+  <section data-panel="settings" hidden>
+    <form id="settingsForm" class="card">
+      <h2>Importación</h2>
+      <div class="grid2">
+        <div>
+          <label class="field" for="setConcurrency">Usuarios en paralelo</label>
+          <input id="setConcurrency" type="number" min="1" max="10" step="1" required>
+          <p class="hint">1 procesa los usuarios de uno en uno, como el script original. Subirlo a 3–5 acelera los CSV grandes; vigila que i2c no devuelva errores.</p>
+        </div>
+        <div>
+          <label class="field" for="setTimeout">Tiempo máximo por llamada a i2c (segundos)</label>
+          <input id="setTimeout" type="number" min="5" max="600" step="1" required>
+          <p class="hint">Si i2c tarda más, la fila sale como "sin respuesta" y hay que verificarla.</p>
+        </div>
+      </div>
+      <label class="check"><input id="setChangePassword" type="checkbox"><span>Por defecto, obligar a cambiar la contraseña en el primer acceso<br><small class="muted">Es el valor con el que aparece marcada la casilla en la pestaña Importar.</small></span></label>
+      <div class="actions">
+        <button class="primary" type="submit">Guardar</button>
+        <button id="settingsReset" type="button">Volver a los valores por defecto</button>
+      </div>
+      <p class="hint" id="settingsMeta"></p>
+      <div id="settingsMsg"></div>
+    </form>
+
+    <form id="mapForm" class="card">
+      <h2>Mapa de grupos a colegios</h2>
+      <p id="mapInfo" class="muted"></p>
+      <div class="links"><a href="/api/settings/school-map.csv">Descargar el mapa actual</a></div>
+      <label class="field" for="mapFile" style="margin-top:14px">Subir mapa (CSV con columnas code, school_guid)</label>
+      <input id="mapFile" type="file" accept=".csv,text/csv" required>
+      <div class="grid2" style="margin-top:10px">
+        <div>
+          <label class="field" for="mapMode">Qué hacer</label>
+          <select id="mapMode">
+            <option value="merge">Añadir o actualizar estos códigos</option>
+            <option value="replace">Reemplazar el mapa entero</option>
+          </select>
+        </div>
+      </div>
+      <div class="actions" style="margin-top:14px">
+        <button class="primary" type="submit">Subir mapa</button>
+        <button id="mapReset" type="button">Volver al mapa incluido</button>
+      </div>
+      <div id="mapMsg"></div>
+    </form>
+
+    <div class="card">
+      <h2>Conexión</h2>
+      <dl class="kv" id="readonly"></dl>
+      <p class="hint">Estos valores se cambian en las variables del servicio en Railway.</p>
+    </div>
+  </section>
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var GOOD = ['created', 'dry-run', 'ok', 'skipped-duplicate'];
+  var LABELS = {
+    'created': 'Creados', 'dry-run': 'Listos para importar', 'ok': 'Correctos',
+    'skipped-duplicate': 'Duplicados en el CSV', 'skipped-unknown-role': 'Rol desconocido',
+    'skipped-invalid': 'Fila inválida', 'school-not-mapped': 'Grupo sin colegio',
+    'create-failed': 'Error al crear', 'redeem-failed': 'Error al canjear licencia',
+    'create-unknown': 'Sin respuesta al crear (verificar)', 'not-processed': 'No procesadas (cancelada)',
+    'user-missing': 'Usuario no encontrado', 'mismatch': 'Con diferencias', 'error': 'Error'
+  };
+  var MODE_LABELS = { 'dry-run': 'Simulación', 'live': 'Importación real', 'verify': 'Verificación' };
+  var STATUS_LABELS = { running: 'En curso', done: 'Terminada', failed: 'Fallida' };
+
+  var form = document.getElementById('form');
+  var runImport = document.getElementById('runImport');
+  var runVerify = document.getElementById('runVerify');
+  var pollTimer = null;
+  var watching = null;
+  var lastDefaultChangePassword = null;
+
+  function $(id) { return document.getElementById(id); }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function msg(el, kind, text) { el.innerHTML = text ? '<div class="msg ' + kind + '">' + text + '</div>' : ''; }
+  function fmtDate(iso) { return iso ? new Date(iso).toLocaleString('es-ES') : ''; }
+
+  // fetch wrapper: JSON in/out, and back to the login page when the session expires.
+  function api(path, opts) {
+    return fetch(path, Object.assign({ headers: { Accept: 'application/json' } }, opts || {})).then(function (r) {
+      if (r.status === 401) {
+        return r.json().catch(function () { return {}; }).then(function (body) {
+          if (body.login) { window.location.href = body.login; }
+          var e = new Error('Sesión caducada. Vuelve a entrar.'); e.status = 401; throw e;
+        });
+      }
+      // A proxy in front of the service may answer with HTML (e.g. 413/502): do not choke on it.
+      return r.json().catch(function () { return {}; }).then(function (body) { return { ok: r.ok, status: r.status, body: body }; });
+    });
+  }
+
+  // ---------- Tabs ----------
+  function showTab(name) {
+    document.querySelectorAll('nav.tabs button').forEach(function (b) { b.setAttribute('aria-selected', String(b.getAttribute('data-tab') === name)); });
+    document.querySelectorAll('[data-panel]').forEach(function (p) { p.hidden = p.getAttribute('data-panel') !== name; });
+    $('jobCard').hidden = name === 'settings' || !watching;
+    if (name === 'history') { loadHistory(); }
+    if (name === 'settings') { loadSettings(); }
+    try { window.localStorage.setItem('lyl-tab', name); } catch (e) { /* ignore */ }
+  }
+  document.querySelectorAll('nav.tabs button').forEach(function (b) { b.addEventListener('click', function () { showTab(b.getAttribute('data-tab')); }); });
+
+  // ---------- Who am I ----------
+  api('/api/me').then(function (res) {
+    var me = res.body || {};
+    $('me').textContent = me.name ? me.name + ' · ' + me.user : (me.user || '');
+    $('logout').hidden = me.method !== 'google';
+  }).catch(function () {});
+  $('logout').addEventListener('click', function () {
+    fetch('/logout', { method: 'POST', headers: { Accept: 'application/json' } }).then(function (r) { return r.json(); }).then(function (b) { window.location.href = b.login || '/'; }).catch(function () { window.location.href = '/login'; });
+  });
+
+  // ---------- Import ----------
+  function selectedMode() { return form.querySelector('input[name=mode]:checked').value; }
+  function syncButton() {
+    var live = selectedMode() === 'live';
+    runImport.textContent = live ? 'Importar de verdad' : 'Simular importación';
+    runImport.classList.toggle('live', live);
+  }
+  form.querySelectorAll('input[name=mode]').forEach(function (r) { r.addEventListener('change', syncButton); });
+
+  $('file').addEventListener('change', function () {
+    var files = Array.prototype.slice.call($('file').files);
+    $('fileList').innerHTML = files.length > 1 ? files.map(function (f) { return '<li>' + esc(f.name) + ' · ' + Math.max(1, Math.round(f.size / 1024)) + ' KB</li>'; }).join('') : '';
+  });
+
+  function setBusy(busy) { runImport.disabled = busy; runVerify.disabled = busy; }
+
+  function submit(type) {
+    var files = Array.prototype.slice.call($('file').files);
+    if (!files.length) { msg($('formMsg'), 'error', 'Elige al menos un CSV de usuarios.'); return; }
+    var live = type === 'import' && selectedMode() === 'live';
+    var names = files.map(function (f) { return '"' + f.name + '"'; }).join(', ');
+    if (live && !window.confirm('Vas a importar ' + names + ' DE VERDAD: se crearán usuarios y se canjearán licencias. ¿Has revisado antes la simulación?')) { return; }
+
+    var data = new FormData();
+    files.forEach(function (f) { data.append('file', f); });
+    if ($('schoolMap').files[0]) { data.append('schoolMap', $('schoolMap').files[0]); }
+    if (type === 'import') {
+      data.append('live', live ? '1' : '0');
+      data.append('changePassword', $('changePassword').checked ? '1' : '0');
+    }
+    msg($('formMsg'), '', '');
+    setBusy(true);
+    api('/api/' + type, { method: 'POST', body: data })
+      .then(function (res) {
+        if (!res.ok || !res.body.id) { msg($('formMsg'), 'error', esc(res.body.error || ('El servidor ha respondido con un error (' + res.status + ').'))); setBusy(false); return; }
+        watch(res.body.id);
+      })
+      .catch(function (err) { msg($('formMsg'), 'error', esc(err.message)); setBusy(false); });
+  }
+
+  form.addEventListener('submit', function (e) { e.preventDefault(); submit('import'); });
+  runVerify.addEventListener('click', function () { submit('verify'); });
+
+  function watch(id) {
+    clearTimeout(pollTimer);
+    watching = id;
+    api('/api/jobs/' + id).then(function (res) {
+      if (res.status === 404) {
+        $('jobCard').hidden = false;
+        $('jobStatus').textContent = 'Ejecución no encontrada';
+        $('jobCounts').innerHTML = ''; $('jobLinks').innerHTML = ''; $('jobTable').innerHTML = ''; $('cancelJob').hidden = true;
+        msg($('jobMsg'), 'error', 'Esta ejecución ya no existe: el servicio se ha reiniciado mientras tanto. Si era una importación real, vuelve a lanzar el mismo CSV (los usuarios ya creados no se duplican) y después verifica.');
+        setBusy(false);
+        return;
+      }
+      if (!res.ok) { throw new Error('HTTP ' + res.status); }
+      var job = res.body;
+      render(job);
+      if (job.status === 'running') { setBusy(true); pollTimer = setTimeout(function () { watch(id); }, 1500); }
+      else { setBusy(false); if (!document.querySelector('[data-panel=history]').hidden) { loadHistory(); } }
+    }).catch(function (err) { if (err.status !== 401) { pollTimer = setTimeout(function () { watch(id); }, 3000); } });
+  }
+
+  $('cancelJob').addEventListener('click', function () {
+    if (!watching || !window.confirm('¿Cancelar la ejecución? Las filas que ya se han procesado se quedan como están; el resto no se procesará.')) { return; }
+    $('cancelJob').disabled = true;
+    api('/api/jobs/' + watching + '/cancel', { method: 'POST' }).then(function () { watch(watching); }).catch(function () {});
+  });
+
+  function render(job) {
+    $('jobCard').hidden = !document.querySelector('[data-panel=settings]').hidden;
+    $('cancelJob').hidden = job.status !== 'running';
+    $('cancelJob').disabled = Boolean(job.cancelRequested);
+    $('cancelJob').textContent = job.cancelRequested ? 'Cancelando…' : 'Cancelar ejecución';
+    $('jobTitle').textContent = (MODE_LABELS[job.mode] || job.mode) + ' · ' + (job.fileName || '');
+    var p = job.progress || { processed: 0, total: 0 };
+    $('jobStatus').textContent = (STATUS_LABELS[job.status] || job.status) + ' · ' + p.processed + ' / ' + p.total + ' usuarios · lanzada por ' + job.user + ' el ' + fmtDate(job.createdAt);
+    $('jobProgress').max = Math.max(1, p.total);
+    $('jobProgress').value = job.status === 'done' ? Math.max(1, p.total) : p.processed;
+
+    var counts = job.counts || {};
+    $('jobCounts').innerHTML = Object.keys(counts).sort().map(function (k) {
+      return '<span class="pill ' + (GOOD.indexOf(k) >= 0 ? 'good' : 'bad') + '">' + esc(LABELS[k] || k) + ': <b>' + counts[k] + '</b></span>';
+    }).join('');
+
+    var links = [];
+    if (job.links && job.links.report) { links.push('<a href="' + esc(job.links.report) + '">Descargar informe CSV</a>'); }
+    if (job.links && job.links.duplicates) { links.push('<a href="' + esc(job.links.duplicates) + '">Descargar duplicados</a>'); }
+    $('jobLinks').innerHTML = links.join('');
+
+    if (job.status === 'failed') { msg($('jobMsg'), 'error', (job.interrupted ? '' : 'La ejecución ha fallado: ') + esc(job.error)); $('jobTable').innerHTML = ''; }
+    else if (job.status === 'done') {
+      var bad = (job.results || []).filter(function (r) { return GOOD.indexOf(r.status) < 0; });
+      var notProcessed = counts['not-processed'] || 0;
+      if (notProcessed > 0) {
+        msg($('jobMsg'), 'warn', 'Ejecución cancelada' + (job.cancelledBy ? ' por ' + esc(job.cancelledBy) : '') + ': ' + notProcessed + ' filas no se han procesado. Si era una importación real, relanza el mismo CSV para completarla y después verifica.');
+      } else if (bad.length === 0) {
+        msg($('jobMsg'), 'ok', job.mode === 'dry-run' ? 'Simulación correcta. Puedes lanzar la importación real con los mismos archivos.' : job.mode === 'live' ? 'Importación terminada sin errores. Lanza la verificación con los mismos archivos.' : 'Verificación correcta: todo está en su sitio.');
+      } else {
+        msg($('jobMsg'), 'warn', bad.length + ' filas necesitan revisión. Abajo tienes el detalle; el informe CSV incluye todas las filas.');
+      }
+      var withFile = bad.some(function (r) { return r.file; });
+      $('jobTable').innerHTML = bad.length ? '<table><thead><tr>' + (withFile ? '<th>Archivo</th>' : '') + '<th>Correo</th><th>Nombre</th><th>Estado</th><th>Detalle</th></tr></thead><tbody>' +
+        bad.map(function (r) { return '<tr>' + (withFile ? '<td>' + esc(r.file) + '</td>' : '') + '<td>' + esc(r.email) + '</td><td>' + esc(r.name) + '</td><td>' + esc(LABELS[r.status] || r.status) + '</td><td class="detail">' + esc(r.detail) + '</td></tr>'; }).join('') +
+        '</tbody></table>' : '';
+    } else { msg($('jobMsg'), '', ''); $('jobTable').innerHTML = ''; }
+  }
+
+  // ---------- History ----------
+  function summary(counts) {
+    if (!counts) { return ''; }
+    return Object.keys(counts).sort().map(function (k) { return esc(LABELS[k] || k) + ': ' + counts[k]; }).join(' · ');
+  }
+  function loadHistory() {
+    api('/api/jobs').then(function (res) {
+      var jobs = res.body || [];
+      if (!jobs.length) { $('history').innerHTML = '<span class="muted">Todavía no hay ejecuciones.</span>'; return; }
+      $('history').innerHTML = '<table><thead><tr><th>Fecha</th><th>Tipo</th><th>Archivos</th><th>Usuario</th><th>Estado</th><th>Resultado</th><th></th></tr></thead><tbody>' +
+        jobs.map(function (j) {
+          return '<tr><td>' + esc(fmtDate(j.createdAt)) + '</td><td>' + esc(MODE_LABELS[j.mode] || j.mode) + '</td><td>' + esc(j.fileName) + '</td><td>' + esc(j.user) + '</td><td>' + esc(STATUS_LABELS[j.status] || j.status) + '</td><td class="detail">' + (j.status === 'failed' ? esc(j.error) : summary(j.counts)) + '</td><td><a href="#" data-job="' + esc(j.id) + '">Ver</a></td></tr>';
+        }).join('') + '</tbody></table>';
+    }).catch(function () { $('history').innerHTML = '<span class="muted">No se pudo cargar.</span>'; });
+  }
+  $('history').addEventListener('click', function (e) {
+    var id = e.target.getAttribute && e.target.getAttribute('data-job');
+    if (id) { e.preventDefault(); watch(id); window.scrollTo({ top: $('jobCard').offsetTop - 12, behavior: 'smooth' }); }
+  });
+
+  // ---------- Settings ----------
+  function renderSettings(s) {
+    $('setConcurrency').value = s.settings.concurrency;
+    $('setTimeout').value = s.settings.httpTimeoutSeconds;
+    $('setChangePassword').checked = s.settings.defaultChangePassword === 1;
+    $('settingsMeta').textContent = 'Por defecto: ' + s.defaults.concurrency + ' en paralelo, ' + s.defaults.httpTimeoutSeconds + ' s, ' + (s.defaults.defaultChangePassword === 1 ? 'obligar a cambiar contraseña' : 'mantener la contraseña del CSV') + '.' +
+      (s.updatedBy ? ' Último cambio: ' + s.updatedBy + ', ' + fmtDate(s.updatedAt) + '.' : '');
+    var m = s.schoolMap || {};
+    $('mapInfo').textContent = m.count + ' códigos de grupo · ' + (m.source === 'custom' ? 'mapa subido desde esta página' : 'mapa incluido en el código') + (m.updatedBy ? ' · último cambio: ' + m.updatedBy + ', ' + fmtDate(m.updatedAt) : '');
+    $('mapReset').disabled = m.source !== 'custom';
+    var r = s.readonly || {};
+    $('readonly').innerHTML = [
+      ['Servidor i2c', r.baseUrl],
+      ['Admin de i2c', r.adminConfigured ? r.adminAuth : 'SIN CONFIGURAR: las ejecuciones fallarán'],
+      ['Acceso', r.google ? 'Google, solo ' + (r.allowedDomains || []).map(function (d) { return '@' + d; }).join(', ') : 'Usuario y contraseña (APP_USERS)'],
+      ['Guardado', s.persistent ? 'En disco: configuración e historial sobreviven a reinicios (' + r.jobRetentionDays + ' días de historial)' : 'Solo en memoria: se pierde al reiniciar'],
+      ['Límite de subida', r.maxUploadMb + ' MB por archivo, hasta ' + r.maxFiles + ' archivos']
+    ].map(function (kv) { return '<dt>' + esc(kv[0]) + '</dt><dd>' + esc(kv[1]) + '</dd>'; }).join('');
+    // Only follow the default when it is first loaded or actually changes: reloading
+    // the settings (e.g. visiting this tab) must not undo what the user ticked in Importar.
+    if (lastDefaultChangePassword !== s.settings.defaultChangePassword) {
+      lastDefaultChangePassword = s.settings.defaultChangePassword;
+      $('changePassword').checked = s.settings.defaultChangePassword === 1;
+    }
+    $('server').textContent = 'Servidor: ' + r.baseUrl;
+    $('persistWarn').innerHTML = s.persistent ? '' : '<div class="msg warn" style="margin:0 0 16px">Este servicio no tiene volumen de datos: la configuración y el historial se pierden al reiniciar. Pide que añadan un volumen en Railway y DATA_DIR.</div>';
+    $('historyHint').textContent = s.persistent ? 'Se guardan ' + r.jobRetentionDays + ' días.' : 'Se guardan en memoria: se pierden al reiniciar o redesplegar el servicio. Descarga el informe si lo necesitas.';
+  }
+  function loadSettings() {
+    return api('/api/settings').then(function (res) { if (res.ok) { renderSettings(res.body); } }).catch(function () {});
+  }
+
+  $('settingsForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var body = { concurrency: Number($('setConcurrency').value), httpTimeoutSeconds: Number($('setTimeout').value), defaultChangePassword: $('setChangePassword').checked ? 1 : 0 };
+    api('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body) }).then(function (res) {
+      if (!res.ok) { msg($('settingsMsg'), 'error', esc(res.body.error || 'Error')); return; }
+      renderSettings(res.body); msg($('settingsMsg'), 'ok', 'Configuración guardada.');
+    }).catch(function (err) { msg($('settingsMsg'), 'error', esc(err.message)); });
+  });
+  $('settingsReset').addEventListener('click', function () {
+    if (!window.confirm('¿Volver a los valores por defecto?')) { return; }
+    api('/api/settings/reset', { method: 'POST' }).then(function (res) {
+      if (!res.ok) { msg($('settingsMsg'), 'error', esc(res.body.error || 'Error')); return; }
+      renderSettings(res.body); msg($('settingsMsg'), 'ok', 'Valores por defecto restaurados.');
+    }).catch(function (err) { msg($('settingsMsg'), 'error', esc(err.message)); });
+  });
+
+  $('mapForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var f = $('mapFile').files[0];
+    if (!f) { msg($('mapMsg'), 'error', 'Elige el CSV del mapa.'); return; }
+    var mode = $('mapMode').value;
+    if (mode === 'replace' && !window.confirm('Vas a reemplazar el mapa entero: los códigos que no estén en "' + f.name + '" dejarán de funcionar. ¿Seguro?')) { return; }
+    var data = new FormData(); data.append('schoolMap', f); data.append('mode', mode);
+    api('/api/settings/school-map', { method: 'POST', body: data }).then(function (res) {
+      if (!res.ok) { msg($('mapMsg'), 'error', esc(res.body.error || 'Error')); return; }
+      var sm = res.body.summary;
+      renderSettings(res.body);
+      msg($('mapMsg'), 'ok', 'Mapa actualizado: ' + sm.added + ' códigos nuevos, ' + sm.changed + ' cambiados' + (mode === 'replace' ? ', ' + sm.removed + ' quitados' : '') + '. Total: ' + sm.count + '.');
+      $('mapFile').value = '';
+    }).catch(function (err) { msg($('mapMsg'), 'error', esc(err.message)); });
+  });
+  $('mapReset').addEventListener('click', function () {
+    if (!window.confirm('¿Volver al mapa incluido en el código? Se perderán los códigos subidos desde esta página.')) { return; }
+    api('/api/settings/school-map/reset', { method: 'POST' }).then(function (res) {
+      if (!res.ok) { msg($('mapMsg'), 'error', esc(res.body.error || 'Error')); return; }
+      renderSettings(res.body); msg($('mapMsg'), 'ok', 'Se usa de nuevo el mapa incluido.');
+    }).catch(function (err) { msg($('mapMsg'), 'error', esc(err.message)); });
+  });
+
+  // ---------- Start ----------
+  syncButton();
+  loadSettings();
+  // Resume a running job (e.g. after a reload).
+  api('/api/jobs').then(function (res) {
+    var running = (res.body || []).filter(function (j) { return j.status === 'running'; })[0];
+    if (running) { watch(running.id); }
+  }).catch(function () {});
+  var initial = 'import';
+  try { initial = window.localStorage.getItem('lyl-tab') || 'import'; } catch (e) { /* ignore */ }
+  showTab(['import', 'history', 'settings'].indexOf(initial) >= 0 ? initial : 'import');
+})();
+</script>
+</body>
+</html>
