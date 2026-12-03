@@ -360,3 +360,49 @@ describe('persistence (DATA_DIR)', () => {
     expect(report.text).toContain('a@x.com,A,dry-run,');
   });
 });
+
+describe('review follow-ups', () => {
+  it('accepts a secondary allowed domain whose hd is the primary one', () => {
+    const D = ['oneclick.es', 'oneclick.com'];
+    expect(isAllowedProfile({ email: 'a@oneclick.com', emailVerified: true, hd: 'oneclick.es' }, D)).toEqual({ ok: true });
+    expect(isAllowedProfile({ email: 'a@oneclick.com', emailVerified: true, hd: 'other.es' }, D).reason).toBe('not-workspace-account');
+  });
+
+  it('builds the Google callback from the request host when PUBLIC_URL is unset', async () => {
+    const { app, google } = setup({ PUBLIC_URL: '', RAILWAY_PUBLIC_DOMAIN: 'foo.up.railway.app' });
+    await request(app).get('/auth/google').set('Host', 'importador.oneclick.es').set('X-Forwarded-Proto', 'https').expect(302);
+    expect(google.calls[0][1]).toBe('https://importador.oneclick.es/auth/google/callback');
+  });
+
+  it('omits the hd hint with several domains', () => {
+    const { createGoogleAuth } = require('../../lib/googleAuth');
+    const g = createGoogleAuth({ clientId: 'cid', clientSecret: 's' });
+    expect(g.authUrl({ redirectUri: 'https://x/cb', state: 's' })).not.toMatch(/[?&]hd=/);
+    expect(g.authUrl({ redirectUri: 'https://x/cb', state: 's', hd: 'oneclick.es' })).toMatch(/hd=oneclick\.es/);
+  });
+
+  it('suffixes repeated file names', async () => {
+    const { app } = setup({ APP_USERS: 'sd:secret' });
+    const res = await request(app)
+      .post('/api/import?wait=1')
+      .auth('sd', 'secret')
+      .attach('file', Buffer.from(HEADER + '\na@x.com,A,B,Estudiante,24FvM8,L1,pw\n'), 'a.csv')
+      .attach('file', Buffer.from(HEADER + '\nb@x.com,A,B,Estudiante,24FvM8,L1,pw\n'), 'a.csv')
+      .expect(200);
+    expect(res.body.fileName).toBe('a.csv, a.csv (2)');
+    expect(res.body.results.map((r) => r.file)).toEqual(['a.csv', 'a.csv (2)']);
+  });
+
+  it('rolls the school map back when settings.json cannot be written', async () => {
+    const dir = tmpDir();
+    const { app } = setup({ APP_USERS: 'sd:secret', DATA_DIR: dir });
+    const before = (await request(app).get('/api/settings').auth('sd', 'secret')).body.schoolMap.count;
+    // Make settings.json a directory so writing it fails.
+    FS.mkdirSync(PATH.join(dir, 'settings.json'));
+    const res = await request(app).post('/api/settings/school-map').auth('sd', 'secret').field('mode', 'replace').attach('schoolMap', Buffer.from('code,school_guid\nONLY,s1\n'), 'm.csv');
+    expect(res.status).toBe(500);
+    const after = (await request(app).get('/api/settings').auth('sd', 'secret')).body.schoolMap;
+    expect(after).toMatchObject({ source: 'bundled', count: before });
+    expect(FS.existsSync(PATH.join(dir, 'schoolMap.csv'))).toBe(false);
+  });
+});

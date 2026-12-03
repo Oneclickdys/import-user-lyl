@@ -36,7 +36,7 @@ if (hasGoogle && badDomains.length > 0) {
   fatal(`ALLOWED_DOMAINS tiene dominios no válidos (${badDomains.join(', ')}). Escribe solo el dominio, por ejemplo "oneclick.es" (sin comodines).`);
 }
 if (hasGoogle && !config.publicUrl) {
-  process.stderr.write('Aviso: sin PUBLIC_URL ni RAILWAY_PUBLIC_DOMAIN, la URL de vuelta de Google se deduce de cada petición.\n');
+  process.stderr.write('Info: sin PUBLIC_URL, la URL de vuelta de Google se deduce de cada petición (registra en Google Cloud la de cada dominio que uséis).\n');
 }
 if (!config.adminToken && !(config.adminEmail && config.adminPassword)) {
   process.stderr.write('Aviso: falta ADMIN_TOKEN o ADMIN_EMAIL/ADMIN_PASSWORD; las ejecuciones fallarán hasta configurarlos.\n');

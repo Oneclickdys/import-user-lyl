@@ -50,14 +50,14 @@ Hay un ejemplo en [`examples/usuarios-ejemplo.csv`](examples/usuarios-ejemplo.cs
 
 ## Acceso
 
-- **Página web**: login con Google (OpenID Connect). Solo entran cuentas de Google Workspace con el correo verificado de un dominio de `ALLOWED_DOMAINS` (por defecto `oneclick.es`). Una cuenta personal de Google creada con un correo de la empresa no entra. La sesión va en una cookie firmada `HttpOnly`/`SameSite=Lax` que dura `SESSION_TTL_HOURS` (12 h por defecto).
+- **Página web**: login con Google (OpenID Connect). Solo entran cuentas de Google Workspace con el correo verificado de un dominio de `ALLOWED_DOMAINS` (por defecto `oneclick.es`). Una cuenta personal de Google creada con un correo de la empresa no entra. La sesión va en una cookie firmada `HttpOnly`/`SameSite=Lax` que dura `SESSION_TTL_HOURS` (12 h por defecto). Las sesiones no se guardan en el servidor: *Salir* borra la cookie del navegador, pero una copia de esa cookie seguiría valiendo hasta que caduque. Para cerrar todas las sesiones a la vez, cambia `SESSION_SECRET`.
 - **API y scripts**: HTTP Basic con `APP_USERS` sigue funcionando a la vez, para `curl` o automatizaciones. Es opcional si hay Google.
 
 Si solo se configura `APP_USERS` (sin Google), la página usa el diálogo de usuario y contraseña del navegador, como en la primera versión.
 
 ## API
 
-Todas las rutas salvo `/health`, `/login`, `/auth/*` y `/api/auth-info` piden sesión de Google o HTTP Basic (`APP_USERS`).
+Todas las rutas salvo `/health`, `/login`, `/auth/*`, `/logout` y `/api/auth-info` piden sesión de Google o HTTP Basic (`APP_USERS`).
 
 | Método | Ruta | Qué hace |
 |---|---|---|
@@ -66,6 +66,7 @@ Todas las rutas salvo `/health`, `/login`, `/auth/*` y `/api/auth-info` piden se
 | GET | `/login`, `/auth/google`, `/auth/google/callback` | Login con Google |
 | POST | `/logout` | Cierra la sesión |
 | GET | `/api/me` | Usuario actual |
+| GET | `/api/config` | Resumen de configuración (compatibilidad con la primera versión) |
 | POST | `/api/import` | Lanza una importación. Multipart: `file` (uno o varios CSV, hasta 20), `schoolMap` (opcional, solo para esta ejecución), `live` (`1` para escribir; por defecto simulación), `changePassword` (`1`/`0`) |
 | POST | `/api/verify` | Lanza una verificación (solo lectura). Multipart: `file` (uno o varios), `schoolMap` opcional |
 | GET | `/api/jobs` | Historial de ejecuciones |
@@ -102,7 +103,7 @@ curl -u servicedesk:PASS -F file=@usuarios.csv "https://<servicio>.up.railway.ap
 4. Crea el cliente OAuth de Google:
    1. En [Google Cloud Console](https://console.cloud.google.com/), dentro de un proyecto de la organización, ve a *APIs y servicios → Pantalla de consentimiento de OAuth* y elige tipo **Interno**. Así Google ya solo deja entrar a cuentas de la organización, además del filtro de la app.
    2. En *Credenciales → Crear credenciales → ID de cliente de OAuth*, elige *Aplicación web*.
-   3. En *URI de redireccionamiento autorizados* pon `https://<tu-dominio-de-railway>/auth/google/callback`.
+   3. En *URI de redireccionamiento autorizados* pon `https://<tu-dominio-de-railway>/auth/google/callback` (y la equivalente si usáis también un dominio propio).
    4. Copia el ID y el secreto en `GOOGLE_CLIENT_ID` y `GOOGLE_CLIENT_SECRET`.
 5. Configura las variables:
 
@@ -111,7 +112,7 @@ curl -u servicedesk:PASS -F file=@usuarios.csv "https://<servicio>.up.railway.ap
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Sí (o `APP_USERS`) | Cliente OAuth de Google para el login de la página. |
 | `SESSION_SECRET` | Con Google | Clave para firmar las sesiones, 32 caracteres o más (`openssl rand -hex 32`). Cambiarla cierra todas las sesiones. |
 | `ALLOWED_DOMAINS` | No | Dominios que pueden entrar, separados por comas. Por defecto `oneclick.es`. |
-| `PUBLIC_URL` | No | URL pública del servicio. Por defecto se usa `RAILWAY_PUBLIC_DOMAIN`, que Railway rellena solo. |
+| `PUBLIC_URL` | No | URL pública del servicio, para fijar la URL de vuelta de Google. Sin ella se deduce de cada petición, así que funciona tanto con el dominio `*.up.railway.app` como con uno propio si registras la URL de vuelta de cada uno en Google Cloud. |
 | `SESSION_TTL_HOURS` | No | Duración de la sesión. Por defecto 12. |
 | `APP_USERS` | No (o Google) | Acceso por HTTP Basic para scripts: `usuario:contraseña` separados por comas (la contraseña no puede contener comas). |
 | `ADMIN_EMAIL` + `ADMIN_PASSWORD` | Sí (o `ADMIN_TOKEN`) | Admin de i2c. El servicio hace login en cada ejecución, así el token nunca caduca a mitad. |
