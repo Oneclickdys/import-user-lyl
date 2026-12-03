@@ -2,6 +2,8 @@
 
 require('dotenv').config();
 
+const FS = require('fs');
+const PATH = require('path');
 const AXIOS = require('axios');
 const { loadConfig, googleEnabled } = require('./lib/config');
 const { createApp } = require('./lib/app');
@@ -29,13 +31,29 @@ if (hasGoogle && config.sessionSecret.length < 32) {
 if (hasGoogle && config.allowedDomains.length === 0) {
   fatal('ALLOWED_DOMAINS está vacío: nadie podría entrar con Google.');
 }
+const badDomains = config.allowedDomains.filter((domain) => !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(domain));
+if (hasGoogle && badDomains.length > 0) {
+  fatal(`ALLOWED_DOMAINS tiene dominios no válidos (${badDomains.join(', ')}). Escribe solo el dominio, por ejemplo "oneclick.es" (sin comodines).`);
+}
 if (hasGoogle && !config.publicUrl) {
   process.stderr.write('Aviso: sin PUBLIC_URL ni RAILWAY_PUBLIC_DOMAIN, la URL de vuelta de Google se deduce de cada petición.\n');
 }
 if (!config.adminToken && !(config.adminEmail && config.adminPassword)) {
   process.stderr.write('Aviso: falta ADMIN_TOKEN o ADMIN_EMAIL/ADMIN_PASSWORD; las ejecuciones fallarán hasta configurarlos.\n');
 }
-if (!config.dataDir) {
+if (config.dataDir) {
+  // A volume that is missing or read-only must not leave the service in a
+  // crash loop: run in memory and say so (the page shows the same warning).
+  try {
+    FS.mkdirSync(PATH.join(config.dataDir, 'jobs'), { recursive: true });
+    const probe = PATH.join(config.dataDir, `.write-test-${process.pid}`);
+    FS.writeFileSync(probe, 'ok');
+    FS.unlinkSync(probe);
+  } catch (err) {
+    process.stderr.write(`AVISO: no se puede escribir en DATA_DIR (${config.dataDir}): ${err.message}. Se sigue SIN guardar en disco: la configuración y el historial se perderán al reiniciar. Revisa el volumen en Railway.\n`);
+    config.dataDir = '';
+  }
+} else {
   process.stderr.write('Aviso: sin DATA_DIR, la configuración y el historial se guardan solo en memoria y se pierden al reiniciar.\n');
 }
 

@@ -83,7 +83,7 @@ Las ejecuciones son asíncronas: `POST` responde `202` con el `id` y se consulta
 
 Si i2c no responde a tiempo al crear un usuario, la fila sale como `create-unknown`: puede que i2c sí lo haya creado, así que relanza el CSV y verifica.
 
-Los errores del archivo subido (no es CSV, comillas sin cerrar, mapa vacío, demasiado grande) responden `400` con un mensaje legible que nombra el archivo. En los informes descargados, las celdas que empiezan por `=`, `+`, `-` o `@` llevan un apóstrofo delante para que Excel no las ejecute como fórmula. Los `POST` que llegan desde otro sitio web (`Sec-Fetch-Site: cross-site`) se rechazan con `403`.
+Los errores del archivo subido (no es CSV, comillas sin cerrar, mapa vacío, demasiado grande) responden `400` con un mensaje legible que nombra el archivo. En los informes descargados, las celdas que empiezan por `=`, `+`, `-` o `@` llevan un apóstrofo delante para que Excel no las ejecute como fórmula. Las escrituras (`POST`/`PUT`) que llegan desde otro sitio web o desde otro subdominio (`Sec-Fetch-Site: cross-site`/`same-site`, o una cabecera `Origin` que no es la del servicio) se rechazan con `403`; `curl` y los scripts no envían esas cabeceras y no se ven afectados.
 
 ```bash
 # Simulación con dos archivos
@@ -123,7 +123,7 @@ curl -u servicedesk:PASS -F file=@usuarios.csv "https://<servicio>.up.railway.ap
 | `MAX_UPLOAD_MB` | No | Tamaño máximo de cada CSV. Por defecto 5. |
 | `SCHOOL_MAP_PATH` | No | Ruta al mapa incluido (por defecto `data/schoolMap.csv`). |
 
-El servicio no arranca sin ningún acceso configurado, con `SESSION_SECRET` corto o ausente si hay Google, o con solo una de las dos variables de Google.
+El servicio no arranca sin ningún acceso configurado, con `SESSION_SECRET` corto o ausente si hay Google, o con solo una de las dos variables de Google. Si `DATA_DIR` no se puede escribir (volumen sin montar o de solo lectura), arranca igualmente guardando solo en memoria y lo avisa en el log y en la página.
 
 Mantén **una réplica**: la cola de ejecuciones vive en el proceso. Si el servicio se reinicia a mitad de una importación real, la ejecución aparece en el historial como interrumpida; relanza los mismos CSV y verifica después (los usuarios ya creados no se duplican).
 

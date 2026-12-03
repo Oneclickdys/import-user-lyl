@@ -115,7 +115,7 @@ describe('uploads', () => {
       ['one-column school map', upload(app, '/api/import', HEADER + '\n' + ROW, { map: 'code\nG1\nG2\n' }), /mapa de colegios está vacío/],
       ['too large', upload(app, '/api/import', Buffer.alloc(1024 * 1024 + 10, 'a')), /supera el máximo de 1 MB/],
       ['too large school map', upload(app, '/api/import', HEADER + '\n' + ROW, { map: Buffer.alloc(1024 * 1024 + 10, 'a') }), /supera el máximo de 1 MB/],
-      ['unexpected file field', request(app).post('/api/import').auth(...AUTH).attach('other', Buffer.from(ROW), 'u.csv'), /Como máximo 20 CSV/],
+      ['unexpected file field', request(app).post('/api/import').auth(...AUTH).attach('other', Buffer.from(ROW), 'u.csv'), /Campo de archivo no reconocido \("other"\)/],
       ['file sent as a text field', request(app).post('/api/import').auth(...AUTH).field('file', ROW), /Falta el CSV/],
       ['not multipart', request(app).post('/api/import').auth(...AUTH).send({ file: 'x' }), /Falta el CSV/]
     ];

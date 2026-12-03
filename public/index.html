@@ -213,6 +213,7 @@
   var runVerify = document.getElementById('runVerify');
   var pollTimer = null;
   var watching = null;
+  var lastDefaultChangePassword = null;
 
   function $(id) { return document.getElementById(id); }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -400,7 +401,12 @@
       ['Guardado', s.persistent ? 'En disco: configuración e historial sobreviven a reinicios (' + r.jobRetentionDays + ' días de historial)' : 'Solo en memoria: se pierde al reiniciar'],
       ['Límite de subida', r.maxUploadMb + ' MB por archivo, hasta ' + r.maxFiles + ' archivos']
     ].map(function (kv) { return '<dt>' + esc(kv[0]) + '</dt><dd>' + esc(kv[1]) + '</dd>'; }).join('');
-    $('changePassword').checked = s.settings.defaultChangePassword === 1;
+    // Only follow the default when it is first loaded or actually changes: reloading
+    // the settings (e.g. visiting this tab) must not undo what the user ticked in Importar.
+    if (lastDefaultChangePassword !== s.settings.defaultChangePassword) {
+      lastDefaultChangePassword = s.settings.defaultChangePassword;
+      $('changePassword').checked = s.settings.defaultChangePassword === 1;
+    }
     $('server').textContent = 'Servidor: ' + r.baseUrl;
     $('persistWarn').innerHTML = s.persistent ? '' : '<div class="msg warn" style="margin:0 0 16px">Este servicio no tiene volumen de datos: la configuración y el historial se pierden al reiniciar. Pide que añadan un volumen en Railway y DATA_DIR.</div>';
     $('historyHint').textContent = s.persistent ? 'Se guardan ' + r.jobRetentionDays + ' días.' : 'Se guardan en memoria: se pierden al reiniciar o redesplegar el servicio. Descarga el informe si lo necesitas.';
