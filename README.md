@@ -45,6 +45,8 @@ Todas las rutas salvo `/health` piden HTTP Basic auth (`APP_USERS`).
 | GET | `/api/jobs/:id/report.csv` | Informe por fila |
 | GET | `/api/jobs/:id/duplicates.csv` | Filas saltadas por correo duplicado |
 
+Los errores del archivo subido (no es CSV, comillas sin cerrar, mapa vacío, demasiado grande) responden `400` con un mensaje legible. En los informes descargados, las celdas que empiezan por `=`, `+`, `-` o `@` llevan un apóstrofo delante para que Excel no las ejecute como fórmula (los informes del CLI se escriben igual que en el script original). Los `POST` que llegan desde otro sitio web (`Sec-Fetch-Site: cross-site`) se rechazan con `403`.
+
 Las ejecuciones son asíncronas: `POST` responde `202` con el `id` y se consulta con `GET /api/jobs/:id`. Con `?wait=1` el `POST` espera a que termine y devuelve el resultado completo. Solo corre una ejecución a la vez (`409` si ya hay una en curso).
 
 ```bash

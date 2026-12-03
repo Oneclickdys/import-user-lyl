@@ -103,4 +103,56 @@ describe('importRunner.runImport', () => {
     expect(out.counts).toEqual({ [STATUS.DRY_RUN]: 1 });
     expect(out.results[0].detail).toContain('G1,G2');
   });
+
+  it('reports progress up to the total with concurrency and counts every input row', async () => {
+    const progress = [];
+    const out = await runImport({ client: fakeClient(), csvString: csv, schoolMap: SCHOOL_MAP, live: true, concurrency: 3, onProgress: (p) => progress.push(p) });
+
+    expect(progress[0]).toEqual({ processed: 0, total: 5 });
+    expect(progress.map((p) => p.processed)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(out.totalRows).toBe(6);
+    expect(out.results).toHaveLength(6);
+    expect(Object.values(out.counts).reduce((a, b) => a + b, 0)).toBe(6);
+  });
+
+  it('marks a row redeem-failed when the server returns no guid, like the original', async () => {
+    const client = fakeClient({
+      async postBatch() {
+        return null;
+      }
+    });
+    const out = await runImport({ client, csvString: [HEADER, 'a@x.com,Ann,Lee,Estudiante,G1,L1,pw1'].join('\n'), schoolMap: SCHOOL_MAP, live: true });
+
+    expect(out.results).toEqual([{ email: 'a@x.com', name: 'Ann', status: STATUS.REDEEM_FAILED, detail: 'created+linked-groups(G1); redeem-failed(code=L1; postBatch returned no user guid)' }]);
+    expect(client.calls).toEqual([]);
+  });
+
+  it('treats a non-true live flag as dry-run', async () => {
+    for (const live of [undefined, false, 'true', 1]) {
+      const client = fakeClient();
+      const out = await runImport({ client, csvString: csv, schoolMap: SCHOOL_MAP, live });
+      expect(out.mode).toBe('dry-run');
+      expect(client.calls).toEqual([]);
+    }
+  });
+
+  it('skips blank lines, keeps empty-email rows and dedupes case-insensitively on the trimmed email', async () => {
+    const messy = [HEADER, '', 'a@x.com,Ann,Lee,Estudiante,G1,L1,pw', ' A@X.com ,Dup,Lee,Estudiante,G1,L1,pw', '', ',No,Mail,Estudiante,G1,L1,pw', ',No,Mail2,Estudiante,G1,L1,pw', ''].join('\r\n');
+    const out = await runImport({ client: fakeClient(), csvString: '\ufeff' + messy, schoolMap: SCHOOL_MAP });
+
+    expect(out.results.map((r) => [r.email, r.name, r.status, r.detail])).toEqual([
+      ['A@X.com', 'Dup', STATUS.SKIPPED_DUPLICATE, 'duplicate-in-file'],
+      ['a@x.com', 'Ann', STATUS.DRY_RUN, 'would-create+link-groups(G1) in school(SCHOOL-1); would-redeem(L1)'],
+      ['', 'No', STATUS.SKIPPED_INVALID, 'empty-email'],
+      ['', 'No', STATUS.SKIPPED_INVALID, 'empty-email']
+    ]);
+  });
+});
+
+describe('parseCsv blank spreadsheet rows', () => {
+  it('drops rows where every cell is empty', () => {
+    const { parseCsv } = require('../../lib/librosylibrosImport');
+    const csv = 'a;b;c;d;e;f;g\nx@y.com;N;L;Estudiante;G1;L1;pw\n;;;;;;\n ; ;;;;;\n';
+    expect(parseCsv(csv)).toEqual([['x@y.com', 'N', 'L', 'Estudiante', 'G1', 'L1', 'pw']]);
+  });
 });
