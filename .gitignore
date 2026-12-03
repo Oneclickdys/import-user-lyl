@@ -1,0 +1,6 @@
+node_modules/
+.env
+# Real user CSVs and generated reports (personal data, do not commit)
+*.csv
+!data/schoolMap.csv
+!examples/*.csv
