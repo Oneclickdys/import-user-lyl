@@ -8,7 +8,7 @@ La lógica de importación es la misma que la del script original: todo va por H
 2. Crea el usuario y lo enlaza a sus grupos con `POST /front/school-admin/{schoolGuid}/users` (JWT de admin).
 3. Canjea su licencia personal con `POST /users/{guid}/redeem`.
 
-Los duplicados por correo dentro del CSV se saltan (se importa la primera aparición), los errores se registran por fila y la ejecución sigue. Relanzar el mismo CSV es seguro: los usuarios existentes se reprocesan y el canje de licencia está protegido en el servidor.
+Los duplicados por correo dentro del CSV se saltan (se importa la primera aparición), los errores se registran por fila y la ejecución sigue. Relanzar el mismo CSV no duplica usuarios: los que ya existen se reprocesan (se envía `update: 1`, como en el script original) y el canje de licencia está protegido en el servidor. Ojo: al reprocesarlos se vuelven a enviar la contraseña y el `change_password` del CSV, así que no conviene relanzar un CSV antiguo sobre usuarios que ya han cambiado su contraseña.
 
 ## Uso para service desk
 
@@ -18,7 +18,7 @@ Los duplicados por correo dentro del CSV se saltan (se importa la primera aparic
 4. Al terminar, pulsa **Verificar importación** con el mismo archivo para comprobar usuarios, grupos y licencias.
 5. Descarga el informe CSV de cada ejecución si lo necesitas (las ejecuciones se guardan en memoria y se pierden al reiniciar el servicio).
 
-Formato del CSV (por posición, la primera fila es la cabecera; vale separado por comas o por punto y coma, en UTF-8 o en el formato que guarda Excel):
+Formato del CSV (por posición, la primera fila es la cabecera; vale separado por comas, punto y coma o tabuladores, en UTF-8, UTF-16 o en el formato que guarda Excel):
 
 | correo | Nombre | Apellido | Rol | grupo ID | Codigo de licencia | contraseña |
 |---|---|---|---|---|---|---|
@@ -44,10 +44,13 @@ Todas las rutas salvo `/health` piden HTTP Basic auth (`APP_USERS`).
 | GET | `/api/jobs/:id` | Estado, progreso, recuento y resultados por fila |
 | GET | `/api/jobs/:id/report.csv` | Informe por fila |
 | GET | `/api/jobs/:id/duplicates.csv` | Filas saltadas por correo duplicado |
+| POST | `/api/jobs/:id/cancel` | Cancela una ejecución en curso |
 
 Los errores del archivo subido (no es CSV, comillas sin cerrar, mapa vacío, demasiado grande) responden `400` con un mensaje legible. En los informes descargados, las celdas que empiezan por `=`, `+`, `-` o `@` llevan un apóstrofo delante para que Excel no las ejecute como fórmula (los informes del CLI se escriben igual que en el script original). Los `POST` que llegan desde otro sitio web (`Sec-Fetch-Site: cross-site`) se rechazan con `403`.
 
-Las ejecuciones son asíncronas: `POST` responde `202` con el `id` y se consulta con `GET /api/jobs/:id`. Con `?wait=1` el `POST` espera a que termine y devuelve el resultado completo. Solo corre una ejecución a la vez (`409` si ya hay una en curso).
+Las ejecuciones son asíncronas: `POST` responde `202` con el `id` y se consulta con `GET /api/jobs/:id`. Con `?wait=1` el `POST` espera a que termine y devuelve el resultado completo. Solo corre una ejecución a la vez (`409` si ya hay una en curso). `POST /api/jobs/:id/cancel` (o el botón *Cancelar ejecución* del formulario) la detiene: las filas en curso terminan y el resto queda como `not-processed`.
+
+Si i2c no responde a tiempo al crear un usuario, la fila sale como `create-unknown`: puede que i2c sí lo haya creado, así que relanza el CSV y verifica.
 
 ```bash
 # Simulación
@@ -65,7 +68,7 @@ curl -u servicedesk:PASS -F file=@usuarios.csv "https://<servicio>.up.railway.ap
 
 | Variable | Obligatoria | Descripción |
 |---|---|---|
-| `APP_USERS` | Sí | Usuarios del formulario, `usuario:contraseña` separados por comas. Sin ella el servicio no arranca. |
+| `APP_USERS` | Sí | Usuarios del formulario, `usuario:contraseña` separados por comas (la contraseña no puede contener comas). Sin ella el servicio no arranca. |
 | `ADMIN_EMAIL` + `ADMIN_PASSWORD` | Sí (o `ADMIN_TOKEN`) | Admin de i2c. El servicio hace login en cada ejecución, así el token nunca caduca a mitad. |
 | `ADMIN_TOKEN` | Alternativa | JWT de admin fijo (caduca). |
 | `BASE_URL` | No | Servidor i2c. Por defecto `https://lyl.oneclick.es`. |
@@ -77,7 +80,7 @@ curl -u servicedesk:PASS -F file=@usuarios.csv "https://<servicio>.up.railway.ap
 
 3. Genera un dominio público en *Settings → Networking* y pásale la URL y las credenciales a service desk.
 
-Mantén una sola réplica: las ejecuciones viven en la memoria del proceso. Si el servicio se reinicia a mitad de una importación real, relanza el mismo CSV; es idempotente.
+Mantén una sola réplica: las ejecuciones viven en la memoria del proceso. Si el servicio se reinicia a mitad de una importación real, relanza el mismo CSV y verifica después (los usuarios ya creados no se duplican).
 
 ### Sobre `IMPORT_CONCURRENCY`
 

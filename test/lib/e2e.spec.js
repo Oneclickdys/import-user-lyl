@@ -210,7 +210,7 @@ describe('service end to end against a fake i2c', () => {
     const res = await post(makeApp({ HTTP_TIMEOUT_SECONDS: '1' }), '/api/import?wait=1', csv, { live: '1' }).expect(200);
 
     expect(res.body.results.map((row) => [row.email, row.status, row.detail])).toEqual([
-      ['slow@x.com', 'create-failed', 'create-failed(timeout of 1000ms exceeded)'],
+      ['slow@x.com', 'create-unknown', 'create-no-response(timeout of 1000ms exceeded): the user may have been created; re-run this CSV and verify'],
       ['fast@x.com', 'created', 'created+linked-groups(G1); redeemed(L2)']
     ]);
   });

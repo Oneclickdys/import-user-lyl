@@ -159,3 +159,35 @@ describe('app', () => {
     expect(res.body.counts).toEqual({ 'user-missing': 1, 'skipped-duplicate': 1 });
   });
 });
+
+describe('app cancel', () => {
+  it('cancels a running job and reports the rest as not-processed', async () => {
+    const config = loadConfig({ APP_USERS: 'sd:secret', ADMIN_TOKEN: 't' });
+    let release;
+    const gate = new Promise((r) => (release = r));
+    const axios = {
+      async post() {
+        await gate;
+        return { data: { data: [{ guid: 'g' }] } };
+      }
+    };
+    const app = createApp({ config, axios, log: () => {} });
+    const csv = CSV + '\nb@x.com,Bob,Ray,Estudiante,24FvM8,L9,pw';
+    const started = await request(app).post('/api/import').auth(...AUTH).field('live', '1').attach('file', Buffer.from(csv), 'u.csv').expect(202);
+    const cancel = await request(app).post(`/api/jobs/${started.body.id}/cancel`).auth('sd', 'secret').expect(202);
+    expect(cancel.body.cancelRequested).toBe(true);
+    expect(cancel.body.cancelledBy).toBe('sd');
+    release();
+
+    let job;
+    for (let i = 0; i < 50; i++) {
+      job = (await request(app).get(`/api/jobs/${started.body.id}`).auth('sd', 'secret')).body;
+      if (job.status !== 'running') break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(job.status).toBe('done');
+    expect(job.counts).toEqual({ created: 1, 'skipped-duplicate': 1, 'not-processed': 1 });
+    await request(app).post(`/api/jobs/${started.body.id}/cancel`).auth('sd', 'secret').expect(409);
+    await request(app).post('/api/jobs/nope/cancel').auth('sd', 'secret').expect(404);
+  });
+});

@@ -98,7 +98,7 @@ describe('importRunner.runImport', () => {
   });
 
   it('accepts semicolon-separated files and trailing empty columns', async () => {
-    const semi = [HEADER.replace(/,/g, ';'), 'a@x.com;Ann;Lee;Estudiante;G1,G2;L1;pw1;;'].join('\r\n');
+    const semi = [HEADER.replace(/,/g, ';') + ';;', 'a@x.com;Ann;Lee;Estudiante;G1,G2;L1;pw1;;'].join('\r\n');
     const out = await runImport({ client: fakeClient(), csvString: semi, schoolMap: SCHOOL_MAP });
     expect(out.counts).toEqual({ [STATUS.DRY_RUN]: 1 });
     expect(out.results[0].detail).toContain('G1,G2');
@@ -154,5 +154,76 @@ describe('parseCsv blank spreadsheet rows', () => {
     const { parseCsv } = require('../../lib/librosylibrosImport');
     const csv = 'a;b;c;d;e;f;g\nx@y.com;N;L;Estudiante;G1;L1;pw\n;;;;;;\n ; ;;;;;\n';
     expect(parseCsv(csv)).toEqual([['x@y.com', 'N', 'L', 'Estudiante', 'G1', 'L1', 'pw']]);
+  });
+});
+
+describe('parseCsv column shifts', () => {
+  const { parseCsv, validateRow } = require('../../lib/librosylibrosImport');
+
+  it('keeps an unquoted multi-group row with an empty password invalid', () => {
+    // "G1,G2" unquoted shifts the license into the password column; the empty
+    // last cell must not be trimmed into a valid-looking 7-column row.
+    const [row] = parseCsv(HEADER + '\nshift@x.com,Ana,Perez,Estudiante,G1,G2,LIC1,\n');
+    expect(validateRow(row)).toEqual({ valid: false, reason: 'invalid-field-count' });
+  });
+
+  it('only trims as many trailing empty cells as the header has', () => {
+    const rows = parseCsv(HEADER + ',\na@x.com,A,B,Estudiante,G1,L1,pw,\nb@x.com,A,B,Estudiante,G1,L1,,,\n');
+    expect(rows[0]).toHaveLength(7);
+    expect(validateRow(rows[1])).toEqual({ valid: false, reason: 'invalid-field-count' });
+  });
+
+  it('detects tab-separated files', () => {
+    const rows = parseCsv(HEADER.replace(/,/g, '\t') + '\na@x.com\tA\tB\tEstudiante\tG1,G2\tL1\tpw\n');
+    expect(rows).toEqual([['a@x.com', 'A', 'B', 'Estudiante', 'G1,G2', 'L1', 'pw']]);
+  });
+
+  it('does not resolve schools from Object.prototype keys', () => {
+    const { resolveSchoolGuid } = require('../../lib/librosylibrosImport');
+    expect(resolveSchoolGuid({}, ['constructor', 'toString'])).toBeUndefined();
+  });
+});
+
+describe('importRunner timeouts and cancel', () => {
+  const csv2 = [HEADER, 'a@x.com,Ann,Lee,Estudiante,G1,L1,pw1', 'b@x.com,Bob,Ray,Estudiante,G1,L2,pw'].join('\n');
+
+  it('reports create-unknown when i2c does not answer', async () => {
+    const client = fakeClient({
+      async postBatch() {
+        const err = new Error('timeout of 1000ms exceeded');
+        err.code = 'ECONNABORTED';
+        err.request = {};
+        throw err;
+      }
+    });
+    const out = await runImport({ client, csvString: csv2, schoolMap: SCHOOL_MAP, live: true });
+    expect(out.counts).toEqual({ [STATUS.CREATE_UNKNOWN]: 2 });
+    expect(out.results[0].detail).toMatch(/create-no-response\(timeout of 1000ms exceeded\)/);
+  });
+
+  it('keeps create-failed for an answered error', async () => {
+    const client = fakeClient({
+      async postBatch() {
+        const err = new Error('Request failed with status code 500');
+        err.request = {};
+        err.response = { data: { message: 'boom' } };
+        throw err;
+      }
+    });
+    const out = await runImport({ client, csvString: csv2, schoolMap: SCHOOL_MAP, live: true });
+    expect(out.results[0]).toMatchObject({ status: STATUS.CREATE_FAILED, detail: 'create-failed(boom)' });
+  });
+
+  it('stops processing rows once cancelled', async () => {
+    let cancelled = false;
+    const client = fakeClient({
+      async postBatch(schoolGuid, user) {
+        cancelled = true;
+        return { guid: 'g-' + user.email };
+      }
+    });
+    const out = await runImport({ client, csvString: csv2, schoolMap: SCHOOL_MAP, live: true, isCancelled: () => cancelled });
+    expect(out.results.map((r) => r.status)).toEqual([STATUS.CREATED, STATUS.NOT_PROCESSED]);
+    expect(out.cancelled).toBe(true);
   });
 });

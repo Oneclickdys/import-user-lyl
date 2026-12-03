@@ -91,6 +91,7 @@
     <progress id="jobProgress" value="0" max="1"></progress>
     <div id="jobCounts" class="counts"></div>
     <div id="jobLinks" class="links"></div>
+    <div class="actions"><button id="cancelJob" type="button" hidden>Cancelar ejecución</button></div>
     <div id="jobMsg"></div>
     <div id="jobTable" class="table-wrap"></div>
   </section>
@@ -111,6 +112,7 @@
     'skipped-duplicate': 'Duplicados en el CSV', 'skipped-unknown-role': 'Rol desconocido',
     'skipped-invalid': 'Fila inválida', 'school-not-mapped': 'Grupo sin colegio',
     'create-failed': 'Error al crear', 'redeem-failed': 'Error al canjear licencia',
+    'create-unknown': 'Sin respuesta al crear (verificar)', 'not-processed': 'No procesadas (cancelada)',
     'user-missing': 'Usuario no encontrado', 'mismatch': 'Con diferencias', 'error': 'Error'
   };
   var MODE_LABELS = { 'dry-run': 'Simulación', 'live': 'Importación real', 'verify': 'Verificación' };
@@ -183,7 +185,7 @@
         $('jobCard').hidden = false;
         $('jobStatus').textContent = 'Ejecución no encontrada';
         $('jobCounts').innerHTML = ''; $('jobLinks').innerHTML = ''; $('jobTable').innerHTML = '';
-        msg($('jobMsg'), 'error', 'Esta ejecución ya no existe: el servicio se ha reiniciado mientras tanto. Si era una importación real, vuelve a lanzar el mismo CSV (es seguro repetirla) y después verifica.');
+        msg($('jobMsg'), 'error', 'Esta ejecución ya no existe: el servicio se ha reiniciado mientras tanto. Si era una importación real, vuelve a lanzar el mismo CSV (los usuarios ya creados no se duplican) y después verifica.');
         setBusy(false); loadHistory();
         return;
       }
@@ -193,8 +195,19 @@
     }).catch(function () { pollTimer = setTimeout(function () { watch(id); }, 3000); });
   }
 
+  var currentJobId = null;
+  $('cancelJob').addEventListener('click', function () {
+    if (!currentJobId || !window.confirm('¿Cancelar la ejecución? Las filas que ya se han procesado se quedan como están; el resto no se procesará.')) { return; }
+    $('cancelJob').disabled = true;
+    fetch('/api/jobs/' + currentJobId + '/cancel', { method: 'POST' }).then(function () { watch(currentJobId); }).catch(function () {});
+  });
+
   function render(job) {
     $('jobCard').hidden = false;
+    currentJobId = job.id;
+    $('cancelJob').hidden = job.status !== 'running';
+    $('cancelJob').disabled = Boolean(job.cancelRequested);
+    $('cancelJob').textContent = job.cancelRequested ? 'Cancelando…' : 'Cancelar ejecución';
     $('jobTitle').textContent = (MODE_LABELS[job.mode] || job.mode) + ' · ' + (job.fileName || '');
     var p = job.progress || { processed: 0, total: 0 };
     $('jobStatus').textContent = (STATUS_LABELS[job.status] || job.status) + ' · ' + p.processed + ' / ' + p.total + ' usuarios · lanzada por ' + job.user + ' el ' + fmtDate(job.createdAt);
@@ -214,7 +227,10 @@
     if (job.status === 'failed') { msg($('jobMsg'), 'error', 'La ejecución ha fallado: ' + esc(job.error)); $('jobTable').innerHTML = ''; }
     else if (job.status === 'done') {
       var bad = (job.results || []).filter(function (r) { return GOOD.indexOf(r.status) < 0; });
-      if (bad.length === 0) {
+      var notProcessed = (job.counts && job.counts['not-processed']) || 0;
+      if (notProcessed > 0) {
+        msg($('jobMsg'), 'warn', 'Ejecución cancelada' + (job.cancelledBy ? ' por ' + esc(job.cancelledBy) : '') + ': ' + notProcessed + ' filas no se han procesado. Si era una importación real, relanza el mismo CSV para completarla y después verifica.');
+      } else if (bad.length === 0) {
         msg($('jobMsg'), 'ok', job.mode === 'dry-run' ? 'Simulación correcta. Puedes lanzar la importación real con el mismo archivo.' : job.mode === 'live' ? 'Importación terminada sin errores. Lanza la verificación con el mismo archivo.' : 'Verificación correcta: todo está en su sitio.');
       } else {
         msg($('jobMsg'), 'warn', bad.length + ' filas necesitan revisión. Abajo tienes el detalle; el informe CSV incluye todas las filas.');
