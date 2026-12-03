@@ -118,17 +118,17 @@ describe('jobs.createJobStore', () => {
     expect(sync).toMatchObject({ status: 'failed', error: 'plain string' });
   });
 
-  it('keeps at most 50 jobs, dropping the oldest finished ones', async () => {
+  it('keeps at most 200 jobs, dropping the oldest finished ones', async () => {
     const store = createJobStore();
     const first = store.start({ n: 0 }, async () => ({}));
     await first.promise;
-    for (let i = 1; i <= 55; i++) {
+    for (let i = 1; i <= 205; i++) {
       await store.start({ n: i }, async () => ({})).promise;
     }
     const list = store.list();
-    expect(list).toHaveLength(50);
+    expect(list).toHaveLength(200);
     expect(store.get(first.id)).toBeNull();
-    expect(list.some((job) => job.n === 55)).toBe(true);
+    expect(list.some((job) => job.n === 205)).toBe(true);
   });
 });
 
