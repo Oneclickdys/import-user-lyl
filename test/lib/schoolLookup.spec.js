@@ -37,11 +37,11 @@ describe('client.findSchoolGroupsByCodes', () => {
     };
   }
 
-  it('sends the codes as one comma-separated `code` (no `search`) with the admin token and keeps only the requested codes (case-insensitive)', async () => {
-    const axios = stubAxios([{ left: 0, schoolGroups: [{ code: 'aaa111', school_guid: 'S1' }, { code: 'ZZZ999', name: 'AAA111 bis', school_guid: 'S3' }, { code: 'BBB222', school_guid: 'S2' }] }]);
+  it('sends the codes as one comma-separated `code` (no `search`) with the admin token and keeps only the requested codes (exact: case counts)', async () => {
+    const axios = stubAxios([{ left: 0, schoolGroups: [{ code: 'AAA111', school_guid: 'S1' }, { code: 'aaa111', school_guid: 'S4' }, { code: 'ZZZ999', name: 'AAA111 bis', school_guid: 'S3' }, { code: 'BBB222', school_guid: 'S2' }] }]);
     const client = HTTP_LIB.createClient({ axios, baseUrl: 'https://i2c.test/', adminToken: 'jwt' });
     const groups = await client.findSchoolGroupsByCodes(['AAA111', 'BBB222']);
-    expect(groups).toEqual([{ code: 'aaa111', school_guid: 'S1' }, { code: 'BBB222', school_guid: 'S2' }]);
+    expect(groups).toEqual([{ code: 'AAA111', school_guid: 'S1' }, { code: 'BBB222', school_guid: 'S2' }]);
     expect(axios.calls).toHaveLength(1);
     expect(axios.calls[0].url).toBe('https://i2c.test/schools-groups');
     expect(axios.calls[0].config.headers).toEqual({ Authorization: 'jwt' });
@@ -57,6 +57,51 @@ describe('client.findSchoolGroupsByCodes', () => {
     const groups = await client.findSchoolGroupsByCodes(['X1'], { pageSize: 2 });
     expect(groups.map((g) => g.school_guid)).toEqual(['S1', 'S2']);
     expect(axios.calls[1].config.params.offset).toBe('2');
+  });
+
+  it('keeps a group repeated on two pages (same guid) only once, so its code is neither ambiguous nor counted twice', async () => {
+    // i2c orders by name then guid; a group inserted between two page requests
+    // shifts the rows, and the last group of page 1 comes back first on page 2.
+    const axios = stubAxios([
+      { left: 2, schoolGroups: [{ guid: 'g1', code: 'X1', school_guid: 'S1' }, { guid: 'g2', code: 'Y1', school_guid: 'S2' }] },
+      { left: 0, schoolGroups: [{ guid: 'g2', code: 'Y1', school_guid: 'S2' }, { guid: 'g3', code: 'Z1', school_guid: 'S3' }] }
+    ]);
+    const client = HTTP_LIB.createClient({ axios, adminToken: 'jwt' });
+    const groups = await client.findSchoolGroupsByCodes(['X1', 'Y1', 'Z1'], { pageSize: 2 });
+    expect(groups.map((g) => g.guid)).toEqual(['g1', 'g2', 'g3']);
+    expect(axios.calls.map((c) => c.config.params.offset)).toEqual(['0', '2']);
+  });
+
+  it('a repeated guid is dropped even when the second copy carries another school (first one wins)', async () => {
+    const axios = stubAxios([
+      { left: 1, schoolGroups: [{ guid: 'g1', code: 'X1', school_guid: 'S1' }] },
+      { left: 0, schoolGroups: [{ guid: 'g1', code: 'X1', school_guid: 'S2' }] }
+    ]);
+    const client = HTTP_LIB.createClient({ axios, adminToken: 'jwt' });
+    const out = await SCHOOL_LOOKUP.resolveFromI2c({ client, codes: ['X1'] });
+    expect(Object.assign({}, out.schoolMap)).toEqual({ X1: 'S1' });
+    expect(out.stats).toMatchObject({ found: 1, ambiguous: 0 });
+  });
+
+  it('different guids with the same code are all kept: the code is still ambiguous across pages', async () => {
+    const axios = stubAxios([
+      { left: 1, schoolGroups: [{ guid: 'g1', code: 'X1', school_guid: 'S1' }] },
+      { left: 0, schoolGroups: [{ guid: 'g2', code: 'X1', school_guid: 'S2' }] }
+    ]);
+    const client = HTTP_LIB.createClient({ axios, adminToken: 'jwt' });
+    const out = await SCHOOL_LOOKUP.resolveFromI2c({ client, codes: ['X1'] });
+    expect(Object.assign({}, out.notes)).toEqual({ X1: 'group-code-in-several-schools(S1|S2)' });
+  });
+
+  it('groups without guid are never deduped (same page or across pages)', async () => {
+    const axios = stubAxios([
+      { left: 2, schoolGroups: [{ code: 'X1', school_guid: 'S1' }, { code: 'X1', school_guid: 'S1' }, { guid: '', code: 'X1', school_guid: 'S1' }] },
+      { left: 0, schoolGroups: [{ code: 'X1', school_guid: 'S1' }, { guid: null, code: 'X1', school_guid: 'S2' }] }
+    ]);
+    const client = HTTP_LIB.createClient({ axios, adminToken: 'jwt' });
+    const groups = await client.findSchoolGroupsByCodes(['X1']);
+    expect(groups).toHaveLength(5);
+    expect(groups.map((g) => g.school_guid)).toEqual(['S1', 'S1', 'S1', 'S1', 'S2']);
   });
 
   it('fails on an unexpected payload instead of reporting "not found"', async () => {
@@ -113,9 +158,10 @@ describe('resolveFromI2c', () => {
     expect(out.stats.cancelled).toBe(true);
   });
 
-  it('verify matches group codes case-insensitively, like i2c', () => {
+  it('verify matches group codes exactly (case counts, surrounding spaces do not), like i2c', () => {
     const VERIFY_LIB = require('../../lib/librosylibrosVerify');
-    expect(VERIFY_LIB.findGroupByCode([{ code: '24FvM8', guid: 'g' }], ' 24fvm8 ')).toEqual({ code: '24FvM8', guid: 'g' });
+    expect(VERIFY_LIB.findGroupByCode([{ code: '24FvM8', guid: 'g' }], ' 24fvm8 ')).toBeNull();
+    expect(VERIFY_LIB.findGroupByCode([{ code: '24FvM8', guid: 'g' }], ' 24FvM8 ')).toEqual({ code: '24FvM8', guid: 'g' });
   });
 
   it('collects the distinct codes of valid rows only', () => {

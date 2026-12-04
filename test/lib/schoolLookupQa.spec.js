@@ -145,9 +145,17 @@ describe('i2c school lookup against mockI2c', () => {
     expect(writes(mock.calls).filter((c) => c.url.includes('/users') && !c.url.includes('/redeem')).map((c) => c.url)).toEqual(['/front/school-admin/SCHOOL-1/users']);
   });
 
-  it('matches the code case-insensitively (CSV in lower case)', async () => {
-    const res = await request(makeApp(baseUrl)).post('/api/import?wait=1').auth(...AUTH).attach('file', csv(['c@x.com,A,B,Estudiante,aaa111,L1,pw']), 'u.csv').expect(200);
-    expect(byEmail(res)['c@x.com'].detail).toContain('SCHOOL-1');
+  it('matches the code exactly: a CSV code in lower case against AAA111 in i2c is group-code-not-found-in-i2c', async () => {
+    const rows = ['c@x.com,A,B,Estudiante,aaa111,L1,pw', 'd@x.com,A,B,Estudiante,AAA111,L2,pw', 'e@x.com,A,B,Estudiante,  AAA111  ,L3,pw'];
+    const res = await request(makeApp(baseUrl)).post('/api/import?wait=1').auth(...AUTH).attach('file', csv(rows), 'u.csv').expect(200);
+    const by = byEmail(res);
+    expect(by['c@x.com']).toMatchObject({ status: 'school-not-mapped', detail: 'no-school-for-group(aaa111: group-code-not-found-in-i2c)' });
+    expect(by['d@x.com'].detail).toContain('SCHOOL-1');
+    // Surrounding spaces in the CSV are still ignored.
+    expect(by['e@x.com'].detail).toContain('SCHOOL-1');
+    // aaa111 and AAA111 are two codes, asked as such.
+    expect(lookups(mock.calls).map(codeOf)).toEqual(['aaa111,AAA111']);
+    expect(res.body.schoolLookup).toMatchObject({ codes: 2, found: 1, notFound: 1, ambiguous: 0 });
   });
 
   it('dry-run only does GETs (plus the admin login)', async () => {
@@ -288,7 +296,7 @@ describe('lookup failures stop the job before any write', () => {
       if (codes.includes('C750')) {
         return res.status(500).json({ error: 'boom' });
       }
-      return res.json(page(codes.map((code) => ({ guid: 'g', school_guid: 'S1', code, name: 'n' }))));
+      return res.json(page(codes.map((code) => ({ guid: 'g-' + code, school_guid: 'S1', code, name: 'n' }))));
     });
     const baseUrl = await raw.start();
     const rows = [];
@@ -311,14 +319,14 @@ describe('lookup failures stop the job before any write', () => {
   // (not "not found", and without failing the whole job); a valid match next
   // to it still wins.
   it('an exact match without school_guid is noted as group-without-school-in-i2c', async () => {
-    const res = await runLive((req, res) => res.json(page(codesOf(req).map((code) => ({ guid: 'g', code, name: 'n' })))));
+    const res = await runLive((req, res) => res.json(page(codesOf(req).map((code) => ({ guid: 'g-' + code, code, name: 'n' })))));
     expect(res.status).toBe(200);
     expect(res.body.results.every((r) => r.status === 'school-not-mapped' && r.detail.includes('group-without-school-in-i2c'))).toBe(true);
     expect(writes(raw.calls)).toEqual([]);
   });
 
   it('an orphan match next to a valid one does not block the code', async () => {
-    const res = await runLive((req, res) => res.json(page(codesOf(req).flatMap((code) => [{ guid: 'g0', code, name: 'n', school_guid: null }, { guid: 'g1', code, name: 'n', school_guid: 'S1' }]))));
+    const res = await runLive((req, res) => res.json(page(codesOf(req).flatMap((code) => [{ guid: 'g0-' + code, code, name: 'n', school_guid: null }, { guid: 'g1-' + code, code, name: 'n', school_guid: 'S1' }]))));
     expect(res.status).toBe(200);
     expect(res.body.schoolLookup).toMatchObject({ notFound: 0 });
     expect(res.body.results.some((r) => r.status === 'school-not-mapped')).toBe(false);
@@ -367,7 +375,7 @@ describe('concurrency, progress and cancel during the lookup', () => {
   it('shows phase school-lookup while looking up; cancel -> not-processed rows and no writes', async () => {
     raw = createRawI2c(async (req, res) => {
       await sleep(60);
-      res.json(page(codesOf(req).map((code) => ({ guid: 'g', school_guid: 'S1', code, name: 'n' }))));
+      res.json(page(codesOf(req).map((code) => ({ guid: 'g-' + code, school_guid: 'S1', code, name: 'n' }))));
     });
     const baseUrl = await raw.start();
     const app = makeApp(baseUrl);
@@ -424,11 +432,11 @@ describe('client.findSchoolGroupsByCodes edge cases', () => {
     };
   }
 
-  it('trims the i2c code and accepts `left` as a string', async () => {
-    const axios = stub([{ left: '1', schoolGroups: [{ code: ' x1 ', school_guid: 'S1' }] }, { left: '0', schoolGroups: [{ code: 'X1', school_guid: 'S1' }] }]);
-    const groups = await HTTP_LIB.createClient({ axios, adminToken: 't' }).findSchoolGroupsByCodes(['X1']);
-    expect(groups.length).toBe(2);
-    expect(axios.calls.map((p) => p.offset)).toEqual(['0', '1']);
+  it('trims the i2c code (but does not fold its case) and accepts `left` as a string', async () => {
+    const axios = stub([{ left: '2', schoolGroups: [{ code: ' X1 ', school_guid: 'S1' }, { code: ' x1 ', school_guid: 'S9' }] }, { left: '0', schoolGroups: [{ code: 'X1', school_guid: 'S1' }] }]);
+    const groups = await HTTP_LIB.createClient({ axios, adminToken: 't' }).findSchoolGroupsByCodes([' X1']);
+    expect(groups.map((g) => g.code)).toEqual([' X1 ', 'X1']);
+    expect(axios.calls.map((p) => p.offset)).toEqual(['0', '2']);
   });
 
   it('gives up with a clear error when i2c keeps reporting groups left', async () => {

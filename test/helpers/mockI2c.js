@@ -17,7 +17,8 @@
  * GET /schools-groups (school lookup) answers from state.schoolGroups, an
  * array of { guid, school_guid, school_name, name, code }. state.schoolsGroupsMode:
  *   'fixed'   (default) exact `code` filter, one code or several separated by
- *             commas (max 500, else 400), like i2c_v2 with PR 964
+ *             commas (max 200, else 400), like i2c_v2 with PR 964; codes compare
+ *             exactly (school_groups.code is utf8_bin)
  *   'legacy'  ignores `code` (every group); `search` matches names (LIKE) or the exact code
  *   'broken'  500, like the current controller without schoolGuid
  *   'missing' 404, route not deployed
@@ -130,17 +131,17 @@ function createMockI2c(options) {
     }
     const codes = String(req.query.code || '')
       .split(',')
-      .map((c) => c.trim().toLowerCase())
+      .map((c) => c.trim())
       .filter(Boolean);
     const search = String(req.query.search || '');
     let list = state.schoolGroups;
-    if (state.schoolsGroupsMode === 'fixed' && codes.length > 500) {
-      return res.status(400).json({ error: 'Too many codes, max 500 per request' });
+    if (state.schoolsGroupsMode === 'fixed' && codes.length > 200) {
+      return res.status(400).json({ error: 'Too many codes, max 200 per request' });
     }
     if (state.schoolsGroupsMode === 'fixed' && codes.length > 0) {
-      list = list.filter((g) => codes.includes(String(g.code).toLowerCase()));
+      list = list.filter((g) => codes.includes(String(g.code)));
     } else if (search) {
-      list = list.filter((g) => g.name.toLowerCase().includes(search.toLowerCase()) || g.guid === search || g.code.toLowerCase() === search.trim().toLowerCase());
+      list = list.filter((g) => g.name.toLowerCase().includes(search.toLowerCase()) || g.guid === search || g.code === search.trim());
     }
     const offset = parseInt(req.query.offset, 10) || 0;
     const pageSize = parseInt(req.query.pageSize, 10) || 0;

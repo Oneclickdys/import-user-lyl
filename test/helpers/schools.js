@@ -7,12 +7,14 @@
  */
 
 /**
- * state.schoolGroups for mockI2c from a { code: schoolGuid } object.
+ * state.schoolGroups for mockI2c from a { code: schoolGuid } object. The guid
+ * carries the school too, so the same code in two schools (two calls) gives
+ * two different groups: the client keeps a repeated guid only once.
  * @param {Object<string, string>} schools group code -> school guid
  * @return {Array<Object>} groups as GET /schools-groups returns them
  */
 function schoolGroupsFrom(schools) {
-  return Object.keys(schools).map((code) => ({ guid: 'sg-' + code, school_guid: schools[code], school_name: 'Colegio ' + schools[code], name: 'Grupo ' + code, code }));
+  return Object.keys(schools).map((code) => ({ guid: 'sg-' + code + '-' + schools[code], school_guid: schools[code], school_name: 'Colegio ' + schools[code], name: 'Grupo ' + code, code }));
 }
 
 /**

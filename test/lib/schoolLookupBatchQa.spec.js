@@ -183,33 +183,47 @@ describe('batches: matching the answer to the codes', () => {
   }
   const clientFor = (axios) => HTTP_LIB.createClient({ axios, adminToken: 't' });
 
-  it('CSV codes that differ only in case go in the same request and resolve to the same school', async () => {
-    const axios = stubAxios([{ code: 'Aaa111', school_guid: 'S1' }]);
-    const out = await SCHOOL_LOOKUP.resolveFromI2c({ client: clientFor(axios), codes: ['aaa111', 'AAA111', 'AaA111'] });
-    expect(axios.calls.map((p) => p.code)).toEqual(['aaa111,AAA111,AaA111']);
-    expect(Object.assign({}, out.schoolMap)).toEqual({ aaa111: 'S1', AAA111: 'S1', AaA111: 'S1' });
-    expect(out.stats).toMatchObject({ codes: 3, requests: 1, found: 3 });
+  it('CSV codes that differ only in case go in the same request as separate codes, each with its own answer', async () => {
+    const axios = stubAxios([{ code: 'Aaa111', school_guid: 'S1' }, { code: 'aaa111', school_guid: 'S2' }]);
+    const out = await SCHOOL_LOOKUP.resolveFromI2c({ client: clientFor(axios), codes: ['aaa111', 'AAA111', 'Aaa111'] });
+    expect(axios.calls.map((p) => p.code)).toEqual(['aaa111,AAA111,Aaa111']);
+    expect(Object.assign({}, out.schoolMap)).toEqual({ aaa111: 'S2', Aaa111: 'S1' });
+    expect(Object.assign({}, out.notes)).toEqual({ AAA111: 'group-code-not-found-in-i2c' });
+    expect(out.stats).toMatchObject({ codes: 3, requests: 1, found: 2, notFound: 1, ambiguous: 0 });
   });
 
-  it('the i2c code may differ in case, accents and surrounding spaces (like the i2c collation)', async () => {
+  it('a CSV code `abc` against i2c `ABC` is group-code-not-found-in-i2c', async () => {
+    const axios = stubAxios([{ code: 'ABC', school_guid: 'S1' }]);
+    const out = await SCHOOL_LOOKUP.resolveFromI2c({ client: clientFor(axios), codes: ['abc'] });
+    expect(Object.assign({}, out.schoolMap)).toEqual({});
+    expect(Object.assign({}, out.notes)).toEqual({ abc: 'group-code-not-found-in-i2c' });
+    expect(out.stats).toMatchObject({ codes: 1, found: 0, notFound: 1 });
+  });
+
+  it('the i2c code may differ in surrounding spaces only: case and accents count (utf8_bin)', async () => {
     const axios = stubAxios([
-      { code: ' aáa111 ', school_guid: 'S1' },
-      { code: 'ESO-1Ñ', school_guid: 'S2' },
+      { code: ' AAA111 ', school_guid: 'S1' },
+      { code: ' aáa111 ', school_guid: 'S7' },
+      { code: 'ESO-1Ñ', school_guid: 'S8' },
       { code: 'ESO-1N', school_guid: 'S2' }
     ]);
-    const out = await SCHOOL_LOOKUP.resolveFromI2c({ client: clientFor(axios), codes: ['AAA111', 'eso-1n'] });
-    expect(Object.assign({}, out.schoolMap)).toEqual({ AAA111: 'S1', 'eso-1n': 'S2' });
+    const out = await SCHOOL_LOOKUP.resolveFromI2c({ client: clientFor(axios), codes: ['AAA111', 'eso-1n', 'ESO-1N', 'aaa111'] });
+    expect(Object.assign({}, out.schoolMap)).toEqual({ AAA111: 'S1', 'ESO-1N': 'S2' });
+    expect(Object.assign({}, out.notes)).toEqual({ 'eso-1n': 'group-code-not-found-in-i2c', aaa111: 'group-code-not-found-in-i2c' });
   });
 
-  it('two i2c groups whose codes differ only in case, in different schools, make the code ambiguous', async () => {
+  it('two i2c groups whose codes differ only in case, in different schools, are two different codes, not an ambiguous one', async () => {
     const axios = stubAxios([
       { code: 'AAA111', school_guid: 'S1' },
       { code: 'aaa111', school_guid: 'S2' },
       { code: 'BBB222', school_guid: 'S1' }
     ]);
     const out = await SCHOOL_LOOKUP.resolveFromI2c({ client: clientFor(axios), codes: ['AAA111', 'BBB222'] });
-    expect(out.notes.AAA111).toBe('group-code-in-several-schools(S1|S2)');
-    expect(out.schoolMap.BBB222).toBe('S1');
+    expect(Object.assign({}, out.schoolMap)).toEqual({ AAA111: 'S1', BBB222: 'S1' });
+    expect(Object.assign({}, out.notes)).toEqual({});
+    const both = await SCHOOL_LOOKUP.resolveFromI2c({ client: clientFor(axios), codes: ['AAA111', 'aaa111'] });
+    expect(Object.assign({}, both.schoolMap)).toEqual({ AAA111: 'S1', aaa111: 'S2' });
+    expect(both.stats).toMatchObject({ found: 2, ambiguous: 0 });
   });
 
   it('a code in two schools inside a batch is ambiguous without touching its neighbours', async () => {
@@ -328,16 +342,82 @@ describe('batches against mockI2c (real HTTP client)', () => {
     expect(lookups(mock.calls)).toHaveLength(22);
   }, 30000);
 
-  it('more than 500 codes in one request get the 400 of i2c; the resolver never sends that many, whatever batchSize says', async () => {
-    const list = codes(1100).map((code) => code.slice(2));
+  it('more than 200 codes in one request get the 400 of i2c; exactly 200 are answered', async () => {
+    const list = codes(450);
     mock.state.schoolGroups = schoolGroupsFrom(tableFor(list));
-    await expect(realClient(baseUrl).findSchoolGroupsByCodes(list.slice(0, 501))).rejects.toMatchObject({ response: { status: 400, data: { error: 'Too many codes, max 500 per request' } } });
-    expect((await realClient(baseUrl).findSchoolGroupsByCodes(list.slice(0, 500))).length).toBe(500);
+    await expect(realClient(baseUrl).findSchoolGroupsByCodes(list.slice(0, 201))).rejects.toMatchObject({ response: { status: 400, data: { error: 'Too many codes, max 200 per request' } } });
+    expect((await realClient(baseUrl).findSchoolGroupsByCodes(list.slice(0, 200))).length).toBe(200);
+  });
+
+  it('the default batch (100) and a batchSize of 200 stay within the cap of i2c', async () => {
+    const list = codes(450);
+    mock.state.schoolGroups = schoolGroupsFrom(tableFor(list));
+    const byDefault = await SCHOOL_LOOKUP.resolveFromI2c({ client: realClient(baseUrl), codes: list });
+    expect(lookups(mock.calls).map((c) => codesOfCall(c).length)).toEqual([100, 100, 100, 100, 50]);
+    expect(byDefault.stats).toMatchObject({ requests: 5, found: 450 });
     mock.calls.length = 0;
-    // Codes of 3 characters, batchSize 5000: the 2000-character cap keeps each request at 500 codes.
-    const out = await SCHOOL_LOOKUP.resolveFromI2c({ client: realClient(baseUrl), codes: list, batchSize: 5000 });
-    expect(lookups(mock.calls).map((c) => codesOfCall(c).length)).toEqual([500, 500, 100]);
-    expect(out.stats).toMatchObject({ requests: 3, found: 1100 });
+    const out = await SCHOOL_LOOKUP.resolveFromI2c({ client: realClient(baseUrl), codes: list, batchSize: 200 });
+    expect(lookups(mock.calls).map((c) => codesOfCall(c).length)).toEqual([200, 200, 50]);
+    expect(out.stats).toMatchObject({ requests: 3, found: 450 });
+  });
+
+  // Nothing in the service passes batchSize; this pins what happens if someone
+  // does: the resolver does not clamp it to the cap of i2c (only the 2000
+  // characters of codes limit a request), so the 400 stops the whole lookup.
+  it('a batchSize above 200 is clamped to the i2c cap: every request carries at most 200 codes', async () => {
+    const list = codes(450);
+    mock.state.schoolGroups = schoolGroupsFrom(tableFor(list));
+    const out = await SCHOOL_LOOKUP.resolveFromI2c({ client: realClient(baseUrl), codes: list, batchSize: 201 });
+    expect(out.stats).toMatchObject({ found: 450, requests: 3 });
+    expect(lookups(mock.calls).map((c) => codesOfCall(c).length)).toEqual([200, 200, 50]);
+  });
+
+  it("'fixed' mode compares codes exactly: abc and ABC in different schools are two codes; spaces around a code in the list are ignored", async () => {
+    mock.state.schoolGroups = [
+      { guid: 'g1', school_guid: 'SCHOOL-1', school_name: 'Colegio Uno', name: 'Upper', code: 'ABC' },
+      { guid: 'g2', school_guid: 'SCHOOL-2', school_name: 'Colegio Dos', name: 'Lower', code: 'abc' }
+    ];
+    const client = realClient(baseUrl);
+    expect((await client.findSchoolGroupsByCodes(['abc'])).map((g) => g.guid)).toEqual(['g2']);
+    expect((await client.findSchoolGroupsByCodes([' ABC '])).map((g) => g.guid)).toEqual(['g1']);
+    expect(await client.findSchoolGroupsByCodes(['Abc'])).toEqual([]);
+    const out = await SCHOOL_LOOKUP.resolveFromI2c({ client, codes: ['abc', 'ABC', 'Abc'] });
+    expect(Object.assign({}, out.schoolMap)).toEqual({ abc: 'SCHOOL-2', ABC: 'SCHOOL-1' });
+    expect(Object.assign({}, out.notes)).toEqual({ Abc: 'group-code-not-found-in-i2c' });
+    expect(out.stats).toMatchObject({ found: 2, notFound: 1, ambiguous: 0 });
+  });
+
+  it("'legacy' mode: `search` matches the code exactly (case counts), names with LIKE", async () => {
+    mock.state.schoolsGroupsMode = 'legacy';
+    mock.state.schoolGroups = [
+      { guid: 'g1', school_guid: 'SCHOOL-1', school_name: 'Colegio Uno', name: 'Upper', code: 'ABC' },
+      { guid: 'g2', school_guid: 'SCHOOL-2', school_name: 'Colegio Dos', name: 'Lower', code: 'abc' }
+    ];
+    const get = (search) => AXIOS.get(baseUrl + '/schools-groups', { params: { search }, headers: { Authorization: 'JWT-ADMIN' }, proxy: false }).then((r) => r.data.data.schoolGroups.map((g) => g.guid));
+    expect(await get('abc')).toEqual(['g2']);
+    expect(await get(' ABC ')).toEqual(['g1']);
+    expect(await get('UPPER')).toEqual(['g1']);
+  });
+
+  it('a group that i2c repeats on the next page (same guid) is counted once: its code is found, not ambiguous', async () => {
+    // 501 groups for 2 codes, pageSize 500: i2c answers the second page one row
+    // early (a row shifted between the two requests), so g-499 comes twice.
+    const groups = [];
+    for (let i = 0; i < 500; i++) {
+      groups.push({ guid: 'g-' + i, school_guid: 'SCHOOL-1', school_name: 'x', name: 'n', code: 'MANY1' });
+    }
+    groups.push({ guid: 'g-last', school_guid: 'SCHOOL-2', school_name: 'x', name: 'n', code: 'ONE1' });
+    const raw = AXIOS.create({ timeout: 5000, proxy: false });
+    const shifted = {
+      post: raw.post.bind(raw),
+      get: (url, config) => raw.get(url, config.params.offset === '500' ? Object.assign({}, config, { params: Object.assign({}, config.params, { offset: '499' }) }) : config)
+    };
+    mock.state.schoolGroups = groups;
+    const client = HTTP_LIB.createClient({ axios: shifted, baseUrl, adminToken: 'JWT-ADMIN' });
+    const found = await client.findSchoolGroupsByCodes(['MANY1', 'ONE1']);
+    expect(found).toHaveLength(501);
+    expect(new Set(found.map((g) => g.guid)).size).toBe(501);
+    expect(lookups(mock.calls).map((c) => query(c).get('offset'))).toEqual(['0', '499']);
   });
 
   // A request is also capped at 2000 characters of codes (length + 1 each),

@@ -41,6 +41,26 @@ describe('librosylibrosVerify', () => {
       expect(findGroupByCode([{ guid: 'G3', code: ' XYZ ' }], 'XYZ')).toEqual({ guid: 'G3', code: ' XYZ ' });
     });
 
+    it('should be exact: a code that differs only in case does not match', () => {
+      expect(findGroupByCode(groups, 'abc-1')).toBeNull();
+      expect(findGroupByCode([{ guid: 'G4', code: 'abc-1' }], 'ABC-1')).toBeNull();
+      // Both exist: each needle gets its own group, whatever the order.
+      const both = [{ guid: 'G5', code: 'abc-1' }, { guid: 'G1', code: 'ABC-1' }];
+      expect(findGroupByCode(both, 'ABC-1')).toEqual(both[1]);
+      expect(findGroupByCode(both, 'abc-1')).toEqual(both[0]);
+    });
+
+    it('should be exact: a code that differs only in accents does not match', () => {
+      expect(findGroupByCode([{ guid: 'G6', code: 'ESO-1Ñ' }], 'ESO-1N')).toBeNull();
+      expect(findGroupByCode([{ guid: 'G6', code: 'ESO-1Ñ' }], 'ESO-1Ñ')).toEqual({ guid: 'G6', code: 'ESO-1Ñ' });
+    });
+
+    it('should ignore surrounding spaces on both sides, not inner ones', () => {
+      expect(findGroupByCode(groups, '  ABC-1\t')).toEqual(groups[0]);
+      expect(findGroupByCode([{ guid: 'G7', code: ' ABC-1 ' }], ' ABC-1')).toEqual({ guid: 'G7', code: ' ABC-1 ' });
+      expect(findGroupByCode(groups, 'ABC -1')).toBeNull();
+    });
+
     it('should return null for empty code or missing list', () => {
       expect(findGroupByCode(groups, '')).toBeNull();
       expect(findGroupByCode(undefined, 'ABC-1')).toBeNull();
