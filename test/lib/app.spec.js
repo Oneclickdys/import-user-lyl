@@ -1,7 +1,10 @@
 const request = require('supertest');
-const PATH = require('path');
 const { createApp } = require('../../lib/app');
 const { loadConfig, parseAppUsers } = require('../../lib/config');
+const { schoolsGroupsResponse } = require('../helpers/schools');
+
+// School of each group code, as i2c answers it in GET /schools-groups.
+const SCHOOLS = { '24FvM8': 'SCHOOL-X' };
 
 const CSV = ['correo,Nombre,Apellido,Rol,grupo ID,Codigo de licencia,contraseña', 'a@x.com,Ann,Lee,Estudiante,24FvM8,L1,pw', 'a@x.com,Dup,Lee,Estudiante,24FvM8,L2,pw'].join('\n');
 
@@ -19,8 +22,9 @@ function makeAxios() {
       }
       return { data: { data: {} } };
     },
-    async get() {
-      return { data: { data: null } };
+    async get(url, config) {
+      calls.push(['get', url, config && config.params]);
+      return schoolsGroupsResponse(SCHOOLS, url, config) || { data: { data: null } };
     }
   };
 }
@@ -42,7 +46,12 @@ describe('config', () => {
   it('clamps concurrency between 1 and 10', () => {
     expect(loadConfig({ IMPORT_CONCURRENCY: '50' }).concurrency).toBe(10);
     expect(loadConfig({ IMPORT_CONCURRENCY: '0' }).concurrency).toBe(1);
-    expect(loadConfig({}).schoolMapPath).toBe(PATH.join(__dirname, '..', '..', 'data', 'schoolMap.csv'));
+  });
+
+  it('no longer has a school map or a school source', () => {
+    const config = loadConfig({ SCHOOL_MAP_PATH: '/tmp/map.csv', SCHOOL_SOURCE: 'map' });
+    expect(config.schoolMapPath).toBeUndefined();
+    expect(config.schoolSource).toBeUndefined();
   });
 });
 
@@ -62,8 +71,14 @@ describe('app', () => {
     expect(res.body.mode).toBe('dry-run');
     expect(res.body.counts).toEqual({ 'dry-run': 1, 'skipped-duplicate': 1 });
     expect(res.body.user).toBe('sd');
-    // Only the admin login happened: no user creation in dry-run.
-    expect(axios.calls.map((c) => c[1])).toEqual(['https://i2c.test/login']);
+    // Only the admin login and the school lookup happened: no user creation in dry-run.
+    expect(axios.calls.map((c) => c.slice(0, 2))).toEqual([
+      ['post', 'https://i2c.test/login'],
+      ['get', 'https://i2c.test/schools-groups']
+    ]);
+    expect(axios.calls[1][2]).toMatchObject({ code: '24FvM8' });
+    expect(res.body.schoolLookup).toMatchObject({ codes: 1, found: 1 });
+    expect(res.body.schoolSource).toBeUndefined();
 
     const report = await request(app).get(res.body.links.report).auth(...AUTH).expect(200);
     expect(report.headers['content-type']).toMatch(/text\/csv/);
@@ -74,7 +89,7 @@ describe('app', () => {
     expect(dups.text).toContain('a@x.com,Dup,duplicate-in-file');
   });
 
-  it('runs live with the chosen change_password and an uploaded school map', async () => {
+  it('runs live with the chosen change_password, in the school i2c gives for the group', async () => {
     const { app, axios } = setup();
     const res = await request(app)
       .post('/api/import?wait=1')
@@ -82,12 +97,11 @@ describe('app', () => {
       .field('live', '1')
       .field('changePassword', '0')
       .attach('file', Buffer.from(CSV), 'u.csv')
-      .attach('schoolMap', Buffer.from('code,school_guid\n24FvM8,SCHOOL-X\n'), 'map.csv')
       .expect(200);
 
     expect(res.body.mode).toBe('live');
     expect(res.body.counts).toEqual({ created: 1, 'skipped-duplicate': 1 });
-    const batch = axios.calls.find((c) => c[1].includes('/front/school-admin/'));
+    const batch = axios.calls.find((c) => c[0] === 'post' && c[1].includes('/front/school-admin/'));
     expect(batch[1]).toBe('https://i2c.test/front/school-admin/SCHOOL-X/users');
     expect(batch[2].users[0].change_password).toBe(0);
     expect(axios.calls.some((c) => c[1] === 'https://i2c.test/users/new-guid/redeem')).toBe(true);
@@ -120,6 +134,31 @@ describe('app', () => {
     await request(app).post('/api/import').auth(...AUTH).attach('file', Buffer.from('only,header\n'), 'u.csv').expect(400);
   });
 
+  it('answers 400 to a schoolMap file: the map is no longer used', async () => {
+    const { app, axios } = setup();
+    for (const path of ['/api/import?wait=1', '/api/verify?wait=1']) {
+      const res = await request(app)
+        .post(path)
+        .auth(...AUTH)
+        .attach('file', Buffer.from(CSV), 'u.csv')
+        .attach('schoolMap', Buffer.from('code,school_guid\n24FvM8,SCHOOL-X\n'), 'map.csv')
+        .expect(400);
+      expect(res.body.error).toBe('El mapa de colegios ya no se usa: el colegio de cada grupo se pregunta a i2c. Sube solo los CSV de usuarios (campo "file").');
+    }
+    expect(axios.calls).toEqual([]);
+    expect((await request(app).get('/api/jobs').auth(...AUTH)).body).toEqual([]);
+  });
+
+  it('no longer has the school map routes', async () => {
+    const { app } = setup();
+    await request(app).get('/api/settings/school-map.csv').auth(...AUTH).expect(404);
+    await request(app).post('/api/settings/school-map').auth(...AUTH).attach('schoolMap', Buffer.from('code,school_guid\nA,b\n'), 'm.csv').expect(404);
+    await request(app).post('/api/settings/school-map/reset').auth(...AUTH).expect(404);
+    const settings = await request(app).get('/api/settings').auth(...AUTH).expect(200);
+    expect(settings.body.schoolMap).toBeUndefined();
+    expect(settings.body.settings.schoolSource).toBeUndefined();
+  });
+
   it('decodes Windows-1252 files', async () => {
     const { app } = setup();
     const latin1 = Buffer.from('correo,Nombre,Apellido,Rol,grupo ID,Codigo de licencia,contraseña\na@x.com,Begoña,Núñez,Estudiante,24FvM8,L1,pw\n', 'latin1');
@@ -142,7 +181,8 @@ describe('app', () => {
       async post() {
         await gate;
         return { data: { data: [{ guid: 'g' }] } };
-      }
+      },
+      get: async (url, config) => schoolsGroupsResponse(SCHOOLS, url, config)
     };
     const app = createApp({ config, axios, log: () => {} });
     await request(app).post('/api/import').auth(...AUTH).field('live', '1').attach('file', Buffer.from(CSV), 'u.csv').expect(202);
@@ -169,7 +209,8 @@ describe('app cancel', () => {
       async post() {
         await gate;
         return { data: { data: [{ guid: 'g' }] } };
-      }
+      },
+      get: async (url, config) => schoolsGroupsResponse(SCHOOLS, url, config)
     };
     const app = createApp({ config, axios, log: () => {} });
     const csv = CSV + '\nb@x.com,Bob,Ray,Estudiante,24FvM8,L9,pw';

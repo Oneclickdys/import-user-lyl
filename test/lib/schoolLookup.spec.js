@@ -1,9 +1,10 @@
 /*
- * School lookup from i2c (GET /schools-groups) instead of the CSV map.
+ * School of each group code, asked to i2c (GET /schools-groups).
  */
 const AXIOS = require('axios');
 const request = require('supertest');
 const HTTP_LIB = require('../../lib/librosylibrosHttp');
+const IMPORT_LIB = require('../../lib/librosylibrosImport');
 const SCHOOL_LOOKUP = require('../../lib/schoolLookup');
 const { createApp } = require('../../lib/app');
 const { loadConfig } = require('../../lib/config');
@@ -97,7 +98,7 @@ describe('resolveFromI2c', () => {
 
   it('fails the whole lookup when i2c errors, with a hint about the fix', async () => {
     const client = fakeClient(GROUPS, 'CCC333');
-    await expect(SCHOOL_LOOKUP.resolveFromI2c({ client, codes: ['AAA111', 'CCC333'] })).rejects.toThrow(/CCC333.*GET \/schools-groups.*Mapa CSV/);
+    await expect(SCHOOL_LOOKUP.resolveFromI2c({ client, codes: ['AAA111', 'CCC333'] })).rejects.toThrow(/CCC333.*GET \/schools-groups.*i2c_v2 PR 964.*No se ha procesado ninguna fila/);
   });
 
   it('stops asking once cancelled', async () => {
@@ -115,11 +116,11 @@ describe('resolveFromI2c', () => {
 
   it('collects the distinct codes of valid rows only', () => {
     const csv = [HEADER, 'a@x.com,A,B,Estudiante,"AAA111, BBB222",L1,pw', 'b@x.com,A,B,Estudiante,AAA111,L2,pw', 'c@x.com,A,B,Conserje,CCC333,L3,pw'].join('\n');
-    expect(SCHOOL_LOOKUP.collectGroupCodes({ csvString: csv })).toEqual(['AAA111', 'BBB222']);
+    expect(SCHOOL_LOOKUP.collectGroupCodes(IMPORT_LIB.parseCsv(csv))).toEqual(['AAA111', 'BBB222']);
   });
 });
 
-describe('service with SCHOOL_SOURCE=i2c against a fake i2c', () => {
+describe('service against a fake i2c: schools from GET /schools-groups', () => {
   let mock;
   let baseUrl;
 
@@ -132,7 +133,7 @@ describe('service with SCHOOL_SOURCE=i2c against a fake i2c', () => {
   afterEach(() => mock.stop());
 
   function makeApp(env) {
-    const config = loadConfig(Object.assign({ APP_USERS: 'sd:secret', ADMIN_EMAIL: 'admin@mock', ADMIN_PASSWORD: 'good', BASE_URL: baseUrl, SCHOOL_SOURCE: 'i2c' }, env));
+    const config = loadConfig(Object.assign({ APP_USERS: 'sd:secret', ADMIN_EMAIL: 'admin@mock', ADMIN_PASSWORD: 'good', BASE_URL: baseUrl }, env));
     return createApp({ config, axios: AXIOS.create({ timeout: config.httpTimeoutMs, proxy: false }), log: () => {} });
   }
 
@@ -163,8 +164,9 @@ describe('service with SCHOOL_SOURCE=i2c against a fake i2c', () => {
     expect(mock.state.users['SCHOOL-2|cai@x.com']).toBeTruthy();
     // AAA111 appears twice in the CSV but is asked once.
     expect(schoolsGroupsCalls().map((c) => new URL('http://x' + c.url).searchParams.get('code')).sort()).toEqual(['AAA111', 'BBB222', 'CCC333', 'DUP444', 'NOPE00']);
-    expect(res.body.schoolSource).toBe('i2c');
-    expect(res.body.schoolLookup).toMatchObject({ source: 'i2c', codes: 5, found: 3, notFound: 1, ambiguous: 1 });
+    expect(res.body.schoolSource).toBeUndefined();
+    expect(res.body.schoolLookup).toEqual({ codes: 5, found: 3, notFound: 1, ambiguous: 1, invalid: 0, tooMany: 0, cancelled: false });
+    expect(res.body.schoolLookup).toMatchObject({ codes: 5, found: 3, notFound: 1, ambiguous: 1 });
   });
 
   it('gives the same answer against an i2c that only has `search` (name LIKE noise)', async () => {
@@ -185,31 +187,9 @@ describe('service with SCHOOL_SOURCE=i2c against a fake i2c', () => {
     const res = await request(app).post('/api/import?wait=1').auth(...AUTH).field('live', '1').attach('file', Buffer.from(USERS), 'u.csv').expect(502);
     expect(res.body.status).toBe('failed');
     expect(res.body.error).toMatch(/GET \/schools-groups/);
-    expect(res.body.error).toMatch(/Mapa CSV/);
+    expect(res.body.error).toMatch(/i2c_v2 PR 964/);
+    expect(res.body.error).not.toMatch(/Mapa CSV/);
     expect(mock.calls.filter((c) => c.method === 'POST' && c.url !== '/login')).toEqual([]);
-  });
-
-  it('switches the source from the settings page, and an uploaded map still wins', async () => {
-    const app = makeApp({ SCHOOL_SOURCE: '' });
-    const s = await request(app).get('/api/settings').auth(...AUTH).expect(200);
-    expect(s.body.settings.schoolSource).toBe('map');
-    await request(app).put('/api/settings').auth(...AUTH).send({ schoolSource: 'nope' }).expect(400);
-    const ok = await request(app).put('/api/settings').auth(...AUTH).send({ schoolSource: 'i2c' }).expect(200);
-    expect(ok.body.settings.schoolSource).toBe('i2c');
-
-    await request(app).post('/api/import?wait=1').auth(...AUTH).attach('file', Buffer.from(USERS), 'u.csv').expect(200);
-    expect(schoolsGroupsCalls().length).toBe(5);
-
-    mock.calls.length = 0;
-    const res = await request(app)
-      .post('/api/import?wait=1')
-      .auth(...AUTH)
-      .attach('file', Buffer.from(USERS), 'u.csv')
-      .attach('schoolMap', Buffer.from('code,school_guid\nNOPE00,SCHOOL-9\n'), 'map.csv')
-      .expect(200);
-    expect(res.body.schoolSource).toBe('upload');
-    expect(schoolsGroupsCalls()).toEqual([]);
-    expect(res.body.results.find((r) => r.email === 'nope@x.com').detail).toContain('SCHOOL-9');
   });
 
   it('verifies with the school from i2c too', async () => {

@@ -36,7 +36,7 @@ function csv(lines) {
 }
 
 function makeApp(baseUrl, env) {
-  const config = loadConfig(Object.assign({ APP_USERS: 'sd:secret', ADMIN_EMAIL: 'admin@mock', ADMIN_PASSWORD: 'good', BASE_URL: baseUrl, SCHOOL_SOURCE: 'i2c' }, env));
+  const config = loadConfig(Object.assign({ APP_USERS: 'sd:secret', ADMIN_EMAIL: 'admin@mock', ADMIN_PASSWORD: 'good', BASE_URL: baseUrl }, env));
   return createApp({ config, axios: AXIOS.create({ timeout: config.httpTimeoutMs, proxy: false }), log: () => {} });
 }
 
@@ -101,7 +101,7 @@ describe('i2c school lookup against mockI2c', () => {
     const b = csv(['b1@x.com,A,B,Estudiante,BBB222,L4,pw', 'b2@x.com,A,B,Profesor,CCC333,L5,pw', ',A,B,Estudiante,YYY000,L6,pw']);
     const res = await request(makeApp(baseUrl)).post('/api/import?wait=1').auth(...AUTH).attach('file', a, 'a.csv').attach('file', b, 'b.csv').expect(200);
     expect(lookups(mock.calls).map(codeOf).sort()).toEqual(['AAA111', 'BBB222', 'CCC333']);
-    expect(res.body.schoolLookup).toMatchObject({ source: 'i2c', codes: 3, found: 3, notFound: 0, ambiguous: 0, invalid: 0, cancelled: false });
+    expect(res.body.schoolLookup).toMatchObject({ codes: 3, found: 3, notFound: 0, ambiguous: 0, invalid: 0, cancelled: false });
     expect(res.body.results.find((r) => r.email === 'b2@x.com')).toMatchObject({ file: 'b.csv' });
     // Raw Authorization header (no Bearer) and the documented query.
     const first = lookups(mock.calls)[0];
@@ -143,40 +143,17 @@ describe('i2c school lookup against mockI2c', () => {
     expect(writes(mock.calls).filter((c) => c.url.includes('/users') && !c.url.includes('/redeem')).map((c) => c.url)).toEqual(['/front/school-admin/SCHOOL-1/users']);
   });
 
-  it('the CSV map keeps the original rule: first mapped code wins', async () => {
-    const rows = ['m1@x.com,A,B,Estudiante,"NOPE00, CCC333, AAA111",L1,pw'];
-    const res = await request(makeApp(baseUrl, { SCHOOL_SOURCE: 'map' }))
-      .post('/api/import?wait=1')
-      .auth(...AUTH)
-      .attach('file', csv(rows), 'u.csv')
-      .attach('schoolMap', Buffer.from('code,school_guid\nCCC333,SCHOOL-2\nAAA111,SCHOOL-1\n'), 'map.csv')
-      .expect(200);
-    expect(byEmail(res)['m1@x.com'].detail).toContain('in school(SCHOOL-2)');
-  });
-
   it('matches the code case-insensitively (CSV in lower case)', async () => {
     const res = await request(makeApp(baseUrl)).post('/api/import?wait=1').auth(...AUTH).attach('file', csv(['c@x.com,A,B,Estudiante,aaa111,L1,pw']), 'u.csv').expect(200);
     expect(byEmail(res)['c@x.com'].detail).toContain('SCHOOL-1');
   });
 
-  it('dry-run with source i2c only does GETs (plus the admin login)', async () => {
+  it('dry-run only does GETs (plus the admin login)', async () => {
     const rows = ['a@x.com,A,B,Estudiante,AAA111,L1,pw', 'c@x.com,A,B,Profesor,CCC333,L2,pw', 'n@x.com,A,B,Estudiante,NOPE00,L3,pw'];
     const res = await request(makeApp(baseUrl)).post('/api/import?wait=1').auth(...AUTH).attach('file', csv(rows), 'u.csv').expect(200);
     expect(res.body.mode).toBe('dry-run');
     expect(writes(mock.calls)).toEqual([]);
     expect(Object.keys(mock.state.users)).toEqual([]);
-  });
-
-  it('an uploaded schoolMap overrides the i2c source in /api/verify too', async () => {
-    const res = await request(makeApp(baseUrl))
-      .post('/api/verify?wait=1')
-      .auth(...AUTH)
-      .attach('file', csv(['a@x.com,A,B,Estudiante,AAA111,L1,pw']), 'u.csv')
-      .attach('schoolMap', Buffer.from('code,school_guid\nAAA111,SCHOOL-9\n'), 'map.csv')
-      .expect(200);
-    expect(res.body.schoolSource).toBe('upload');
-    expect(res.body.schoolLookup).toBeNull();
-    expect(lookups(mock.calls)).toEqual([]);
   });
 
   it('verify fails as a job (no rows) when /schools-groups is broken', async () => {
@@ -185,7 +162,9 @@ describe('i2c school lookup against mockI2c', () => {
     expect(res.body.status).toBe('failed');
     expect(res.body.error).toMatch(/No se pudo consultar en i2c el colegio del grupo AAA111/);
     expect(res.body.error).toMatch(/No se ha procesado ninguna fila/);
-    expect(res.body.schoolSource).toBe('i2c');
+    expect(res.body.results).toBeUndefined();
+    expect(lookups(mock.calls)).toHaveLength(1);
+    expect(mock.calls.filter((c) => c.method === 'GET' && !c.url.startsWith('/schools-groups'))).toEqual([]);
   });
 
   it('pages a legacy `search` answer until the exact code shows up', async () => {
@@ -219,14 +198,14 @@ describe('i2c school lookup against mockI2c', () => {
     expect(res.body.schoolLookup).toMatchObject({ tooMany: 1 });
   }, 30000);
 
-  it('exposes schoolSource in the job list and keeps it for map jobs', async () => {
-    const app = makeApp(baseUrl, { SCHOOL_SOURCE: 'map' });
+  it('exposes schoolLookup (and no schoolSource) in the job list', async () => {
+    const app = makeApp(baseUrl);
     const res = await request(app).post('/api/import?wait=1').auth(...AUTH).attach('file', csv(['a@x.com,A,B,Estudiante,AAA111,L1,pw']), 'u.csv').expect(200);
-    expect(res.body.schoolSource).toBe('map');
-    expect(res.body.schoolLookup).toBeNull();
-    expect(lookups(mock.calls)).toEqual([]);
+    expect(res.body.schoolLookup).toMatchObject({ codes: 1, found: 1 });
+    expect('schoolSource' in res.body).toBe(false);
     const list = await request(app).get('/api/jobs').auth(...AUTH).expect(200);
-    expect(list.body[0]).toMatchObject({ schoolSource: 'map', schoolLookup: null });
+    expect(list.body[0].schoolLookup).toEqual(res.body.schoolLookup);
+    expect('schoolSource' in list.body[0]).toBe(false);
   });
 
   // Was a bug: (low) "__proto__" passes CODE_PATTERN, is sent to i2c and found, but
@@ -312,14 +291,14 @@ describe('lookup failures stop the job before any write', () => {
     }
     const res = await request(makeApp(baseUrl, { IMPORT_CONCURRENCY: '5' })).post('/api/import?wait=1').auth(...AUTH).field('live', '1').attach('file', csv(rows), 'u.csv');
     expect(res.status).toBe(502);
-    expect(res.body.error).toMatch(/grupo C7 .*Mapa CSV/);
+    expect(res.body.error).toMatch(/grupo C7 .*i2c_v2 PR 964/);
     expect(writes(raw.calls)).toEqual([]);
     // Stops asking after the failure (only lookups already in flight finish).
     expect(lookups(raw.calls).length).toBeLessThan(20);
   });
 
   it('verify fails the same way', async () => {
-    expectFailedCleanly(await runLive((req, res) => res.status(500).json({ error: 'boom' }), {}, 'verify'), /Mapa CSV/);
+    expectFailedCleanly(await runLive((req, res) => res.status(500).json({ error: 'boom' }), {}, 'verify'), /i2c_v2 PR 964/);
   });
 
   // Changed after review: a group without school_guid is noted for that code
@@ -385,7 +364,6 @@ describe('concurrency, progress and cancel during the lookup', () => {
     const baseUrl = await raw.start();
     const app = makeApp(baseUrl);
     const started = await request(app).post('/api/import').auth(...AUTH).field('live', '1').attach('file', rowsFor(15), 'u.csv').expect(202);
-    expect(started.body.schoolSource).toBe('i2c');
     const during = await waitFor(app, started.body.id, (job) => job.progress && job.progress.phase === 'school-lookup' && job.progress.processed >= 2);
     expect(during.status).toBe('running');
     expect(during.progress.total).toBe(15);
@@ -462,76 +440,53 @@ describe('client.findSchoolGroupsByCode edge cases', () => {
   });
 });
 
-describe('schoolSource setting', () => {
+describe('schoolSource is no longer a setting', () => {
   function tmpDir() {
     return FS.mkdtempSync(PATH.join(OS.tmpdir(), 'lyl-qa-lookup-'));
   }
   const app = (env) => makeApp('http://127.0.0.1:9', env);
 
-  it.each([
-    ['i2c', 'i2c'],
-    [' I2C ', 'i2c'],
-    ['map', 'map'],
-    ['', 'map'],
-    ['banana', 'map'],
-    [undefined, 'map']
-  ])('env SCHOOL_SOURCE=%j -> %s', (value, expected) => {
-    expect(loadConfig({ SCHOOL_SOURCE: value }).schoolSource).toBe(expected);
+  it.each([['i2c'], ['map'], ['banana']])('env SCHOOL_SOURCE=%j is ignored', async (value) => {
+    expect(loadConfig({ SCHOOL_SOURCE: value }).schoolSource).toBeUndefined();
+    const now = await request(app({ SCHOOL_SOURCE: value })).get('/api/settings').auth(...AUTH).expect(200);
+    expect(now.body.settings).toEqual({ concurrency: 1, defaultChangePassword: 1, httpTimeoutSeconds: 60 });
+    expect(now.body.defaults).toEqual(now.body.settings);
   });
 
-  it.each([['I2C'], [''], [null], [1], [['i2c']], [{ a: 1 }], ['upload'], ['constructor']])('PUT rejects schoolSource %j with 400 and changes nothing', async (value) => {
-    const a = app({ SCHOOL_SOURCE: 'map' });
+  it.each([['i2c'], ['map']])('PUT schoolSource %j is refused as a non-editable field', async (value) => {
+    const a = app();
     const res = await request(a).put('/api/settings').auth(...AUTH).send({ schoolSource: value }).expect(400);
-    expect(JSON.stringify(res.body)).toMatch(/schoolSource debe ser map o i2c/);
-    const now = await request(a).get('/api/settings').auth(...AUTH).expect(200);
-    expect(now.body.settings.schoolSource).toBe('map');
+    expect(JSON.stringify(res.body)).toMatch(/campos no editables: schoolSource/);
   });
 
-  it('a valid field next to an invalid schoolSource is not applied', async () => {
-    const a = app({ SCHOOL_SOURCE: 'map' });
-    await request(a).put('/api/settings').auth(...AUTH).send({ concurrency: 4, schoolSource: 'x' }).expect(400);
+  it('a valid field next to schoolSource is not applied', async () => {
+    const a = app();
+    await request(a).put('/api/settings').auth(...AUTH).send({ concurrency: 4, schoolSource: 'i2c' }).expect(400);
     const now = await request(a).get('/api/settings').auth(...AUTH).expect(200);
     expect(now.body.settings.concurrency).toBe(1);
   });
 
-  it('persists in DATA_DIR/settings.json, survives a restart and resets to the env default', async () => {
+  it('drops a schoolSource left in settings.json by a previous version, keeping the rest', async () => {
     const dir = tmpDir();
-    const a = app({ SCHOOL_SOURCE: 'map', DATA_DIR: dir });
-    await request(a).put('/api/settings').auth(...AUTH).send({ schoolSource: 'i2c' }).expect(200);
-    expect(JSON.parse(FS.readFileSync(PATH.join(dir, 'settings.json'), 'utf8')).overrides.schoolSource).toBe('i2c');
-    const b = app({ SCHOOL_SOURCE: 'map', DATA_DIR: dir });
-    const again = await request(b).get('/api/settings').auth(...AUTH).expect(200);
-    expect(again.body.settings.schoolSource).toBe('i2c');
-    expect(again.body.defaults.schoolSource).toBe('map');
-    // Changing another field keeps it.
-    await request(b).put('/api/settings').auth(...AUTH).send({ concurrency: 2 }).expect(200);
-    expect(JSON.parse(FS.readFileSync(PATH.join(dir, 'settings.json'), 'utf8')).overrides).toMatchObject({ schoolSource: 'i2c', concurrency: 2 });
-    const reset = await request(b).post('/api/settings/reset').auth(...AUTH).expect(200);
-    expect(reset.body.settings.schoolSource).toBe('map');
+    FS.writeFileSync(PATH.join(dir, 'settings.json'), JSON.stringify({ overrides: { schoolSource: 'map', concurrency: 3 }, schoolMap: { mode: 'merge' } }));
+    const store = createSettingsStore({ config: loadConfig({ DATA_DIR: dir }) });
+    expect(store.get()).toEqual({ concurrency: 3, defaultChangePassword: 1, httpTimeoutSeconds: 60 });
+    expect(store.info().schoolMap).toBeUndefined();
+    store.update({ httpTimeoutSeconds: 30 }, 'sd');
+    expect(JSON.parse(FS.readFileSync(PATH.join(dir, 'settings.json'), 'utf8')).overrides).toEqual({ concurrency: 3, httpTimeoutSeconds: 30 });
   });
 
-  it.each([['I2C'], ['<script>alert(1)</script>'], [null], [42], [['i2c']]])('ignores a damaged stored value %j', (value) => {
-    const dir = tmpDir();
-    FS.writeFileSync(PATH.join(dir, 'settings.json'), JSON.stringify({ overrides: { schoolSource: value, concurrency: 3 } }));
-    const store = createSettingsStore({ config: loadConfig({ DATA_DIR: dir, SCHOOL_SOURCE: 'i2c' }) });
-    expect(store.get().schoolSource).toBe('i2c');
-    expect(store.get().concurrency).toBe(3);
-  });
-
-  it('the setting is read when the job starts, not later', async () => {
+  it('a job asks i2c even with an old schoolMap.csv and schoolSource "map" in DATA_DIR', async () => {
     const mock = createMockI2c();
     mock.state.schoolGroups = GROUPS.slice();
     const baseUrl = await mock.start();
     try {
-      const a = makeApp(baseUrl, { SCHOOL_SOURCE: 'map' });
-      const first = await request(a).post('/api/import?wait=1').auth(...AUTH).attach('file', csv(['a@x.com,A,B,Estudiante,AAA111,L1,pw']), 'u.csv').expect(200);
-      expect(first.body.schoolSource).toBe('map');
-      expect(first.body.results[0].status).toBe('school-not-mapped');
-      expect(first.body.results[0].detail).toBe('no-school-for-group(AAA111)');
-      await request(a).put('/api/settings').auth(...AUTH).send({ schoolSource: 'i2c' }).expect(200);
-      const second = await request(a).post('/api/import?wait=1').auth(...AUTH).attach('file', csv(['a@x.com,A,B,Estudiante,AAA111,L1,pw']), 'u.csv').expect(200);
-      expect(second.body.schoolSource).toBe('i2c');
-      expect(second.body.results[0].detail).toContain('SCHOOL-1');
+      const dir = tmpDir();
+      FS.writeFileSync(PATH.join(dir, 'settings.json'), JSON.stringify({ overrides: { schoolSource: 'map' } }));
+      FS.writeFileSync(PATH.join(dir, 'schoolMap.csv'), 'code,school_guid\nAAA111,SCHOOL-9\n');
+      const res = await request(makeApp(baseUrl, { DATA_DIR: dir, SCHOOL_SOURCE: 'map' })).post('/api/import?wait=1').auth(...AUTH).attach('file', csv(['a@x.com,A,B,Estudiante,AAA111,L1,pw']), 'u.csv').expect(200);
+      expect(res.body.results[0].detail).toContain('in school(SCHOOL-1)');
+      expect(lookups(mock.calls).map(codeOf)).toEqual(['AAA111']);
     } finally {
       await mock.stop();
     }

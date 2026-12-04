@@ -12,7 +12,6 @@ const FS = require('fs');
 const PATH = require('path');
 const AXIOS = require('axios');
 
-const IMPORT_LIB = require('../lib/librosylibrosImport');
 const HTTP_LIB = require('../lib/librosylibrosHttp');
 const { loadConfig } = require('../lib/config');
 const { decodeCsvBuffer } = require('../lib/csvInput');
@@ -31,6 +30,13 @@ function writeCsv(prefix, rows, columns) {
   return path;
 }
 
+function run(type, live, runOptions) {
+  if (type === 'verify') {
+    return require('../lib/verifyRunner').runVerify(runOptions);
+  }
+  return require('../lib/importRunner').runImport(Object.assign({ live }, runOptions));
+}
+
 /**
  * @param {'import'|'verify'} type command to run
  * @param {Array<string>} argv CLI args (without node and script)
@@ -40,10 +46,9 @@ async function main(type, argv) {
   const positional = argv.filter((arg) => !arg.startsWith('--'));
   const config = loadConfig();
   const csvPath = positional[0];
-  const schoolMapPath = positional[1] || config.schoolMapPath;
 
   if (!csvPath) {
-    out(`Usage: (ADMIN_TOKEN=<jwt> | ADMIN_EMAIL=<email> ADMIN_PASSWORD=<pwd>) [BASE_URL=...] [CHANGE_PASSWORD=0] npm run ${type} -- <csvPath> [schoolMapCsvPath]${type === 'import' ? ' [--live]' : ''}`);
+    out(`Usage: (ADMIN_TOKEN=<jwt> | ADMIN_EMAIL=<email> ADMIN_PASSWORD=<pwd>) [BASE_URL=...] [CHANGE_PASSWORD=0] npm run ${type} -- <csvPath>${type === 'import' ? ' [--live]' : ''}`);
     process.exit(1);
   }
 
@@ -58,25 +63,32 @@ async function main(type, argv) {
 
   const client = HTTP_LIB.createClient({ axios, baseUrl: config.baseUrl, adminToken, changePassword: config.defaultChangePassword });
   const csvString = decodeCsvBuffer(FS.readFileSync(PATH.resolve(csvPath)));
-  const schoolMap = IMPORT_LIB.parseSchoolMap(decodeCsvBuffer(FS.readFileSync(PATH.resolve(schoolMapPath))));
 
   const modeLabel = type === 'verify' ? 'verification' : live ? 'LIVE' : 'DRY-RUN';
   out(`\n=== Libros y Libros ${type} (${modeLabel}) ===`);
-  out(`Server: ${client.baseUrl}\nCSV: ${csvPath}\nSchool map: ${schoolMapPath} (${Object.keys(schoolMap).length} mappings)\n`);
+  out(`Server: ${client.baseUrl}\nCSV: ${csvPath}\nSchools: asked to i2c (GET /schools-groups)\n`);
 
-  const onProgress = ({ processed, total }) => {
+  const onProgress = ({ processed, total, phase }) => {
     if (processed > 0 && (processed % 100 === 0 || processed === total)) {
-      out(`...processed ${processed}/${total} users`);
+      out(phase === 'school-lookup' ? `...looked up ${processed}/${total} group codes in i2c` : `...processed ${processed}/${total} users`);
     }
   };
-  const runOptions = { client, csvString, schoolMap, concurrency: config.concurrency, onProgress };
+  const runOptions = { client, csvString, concurrency: config.concurrency, onProgress };
 
   let result;
+  try {
+    result = await run(type, live, runOptions);
+  } catch (err) {
+    out(`\n${err && err.message ? err.message : String(err)}`);
+    process.exit(1);
+  }
+  if (result.schoolLookup) {
+    const lk = result.schoolLookup;
+    out(`\nGroup codes in i2c: ${lk.found} found of ${lk.codes} (not found ${lk.notFound}, in several schools ${lk.ambiguous}, invalid ${lk.invalid}, too many results ${lk.tooMany})`);
+  }
   if (type === 'verify') {
-    result = await require('../lib/verifyRunner').runVerify(runOptions);
     out(`\nReport written: ${writeCsv('verification_report', result.results, ['email', 'name', 'status', 'detail'])}`);
   } else {
-    result = await require('../lib/importRunner').runImport(Object.assign({ live }, runOptions));
     out(`\nReport written: ${writeCsv('migration_report', result.results, ['email', 'name', 'status', 'detail'])}`);
     if (result.skippedDuplicates.length > 0) {
       out(`Skipped duplicates written: ${writeCsv('skipped_duplicates', result.skippedDuplicates, ['email', 'name', 'detail'])}`);

@@ -1,9 +1,13 @@
 const { runVerify, STATUS } = require('../../lib/verifyRunner');
+const { withSchools } = require('../helpers/schools');
+
+// What i2c answers to GET /schools-groups for each group code.
+const SCHOOLS = { G1: 'S1', G2: 'S1', GONE: 'S1' };
 
 const CSV = ['correo,Nombre,Apellido,Rol,grupo ID,Codigo de licencia,contraseña', 'a@x.com,Ann,Lee,Estudiante,G1,L1,pw', 'b@x.com,Bob,Ray,Estudiante,G1,L2,pw'].join('\n');
 
 function client() {
-  return {
+  return withSchools({
     async findSchoolUser(school, role, email) {
       return email === 'a@x.com' ? { guid: 'pa' } : null;
     },
@@ -16,12 +20,12 @@ function client() {
     async getLicenseByCode(code) {
       return { code, users: [{ person_guid: 'pa' }] };
     }
-  };
+  }, SCHOOLS);
 }
 
 describe('verifyRunner.runVerify', () => {
   it('reports ok and missing users and computes allOk', async () => {
-    const out = await runVerify({ client: client(), csvString: CSV, schoolMap: { G1: 'S1' } });
+    const out = await runVerify({ client: client(), csvString: CSV });
     expect(out.counts).toEqual({ [STATUS.OK]: 1, [STATUS.USER_MISSING]: 1 });
     expect(out.allOk).toBe(false);
   });
@@ -52,7 +56,7 @@ describe('verifyRunner.runVerify', () => {
         return { code, users: code === 'OTHER' ? [{ person_guid: 'someone-else' }] : [{ person_guid: 'p-a@x.com' }, { person_guid: 'p-t@x.com' }] };
       }
     };
-    return Object.assign(base, overrides || {});
+    return withSchools(Object.assign(base, overrides || {}), SCHOOLS);
   }
 
   it('uses the same statuses and details as the original script', async () => {
@@ -70,7 +74,7 @@ describe('verifyRunner.runVerify', () => {
     ].join('\n');
     const client = recordingClient();
     const progress = [];
-    const out = await runVerify({ client, csvString: csv, schoolMap: { G1: 'S1', G2: 'S1' }, onProgress: (p) => progress.push(p) });
+    const out = await runVerify({ client, csvString: csv, onProgress: (p) => progress.push(p) });
 
     expect(out.mode).toBe('verify');
     expect(out.totalRows).toBe(9);
@@ -83,11 +87,16 @@ describe('verifyRunner.runVerify', () => {
       // No license code in the CSV: nothing to check, so no license lookup either.
       { email: 'e@x.com', name: 'Emp', status: STATUS.OK, detail: 'user(p-e@x.com); groups-linked(G1)' },
       { email: 'r@x.com', name: 'Bad', status: STATUS.SKIPPED_UNKNOWN_ROLE, detail: 'unknown-role' },
-      { email: 'z@x.com', name: 'No', status: STATUS.SCHOOL_NOT_MAPPED, detail: 'no-school-for-group(ZZ)' },
+      { email: 'z@x.com', name: 'No', status: STATUS.SCHOOL_NOT_MAPPED, detail: 'no-school-for-group(ZZ: group-code-not-found-in-i2c)' },
       { email: 'short@x.com', name: 'Sh', status: STATUS.SKIPPED_INVALID, detail: 'invalid-field-count' }
     ]);
     expect(out.allOk).toBe(false);
     expect(progress[progress.length - 1]).toEqual({ processed: 8, total: 8 });
+    // The lookup comes first: one event per distinct code of the valid rows.
+    expect(client.lookups).toEqual(['G1', 'G2', 'GONE', 'ZZ']);
+    expect(progress.slice(0, 4)).toEqual([1, 2, 3, 4].map((processed) => ({ phase: 'school-lookup', processed, total: 4 })));
+    expect(progress[4]).toEqual({ processed: 0, total: 8 });
+    expect(out.schoolLookup).toEqual({ codes: 4, found: 3, notFound: 1, ambiguous: 0, invalid: 0, tooMany: 0, cancelled: false });
     // Students vs teachers resource is picked from the role guid.
     expect(client.calls).toContainEqual(['findSchoolUser', 'S1', 'R01', 'a@x.com']);
     expect(client.calls).toContainEqual(['findSchoolUser', 'S1', 'R02', 't@x.com']);
@@ -98,7 +107,7 @@ describe('verifyRunner.runVerify', () => {
 
   it('is allOk when every row is ok or intentionally skipped', async () => {
     const csv = [HEADER, 'a@x.com,Ann,Lee,Estudiante,G1,L1,pw', 'A@x.com,Dup,Lee,Estudiante,G1,L1,pw', 'r@x.com,Bad,Role,Conserje,G1,L1,pw'].join('\n');
-    const out = await runVerify({ client: recordingClient(), csvString: csv, schoolMap: { G1: 'S1' } });
+    const out = await runVerify({ client: recordingClient(), csvString: csv });
     expect(out.counts).toEqual({ [STATUS.OK]: 1, [STATUS.SKIPPED_DUPLICATE]: 1, [STATUS.SKIPPED_UNKNOWN_ROLE]: 1 });
     expect(out.allOk).toBe(true);
   });
@@ -109,7 +118,7 @@ describe('verifyRunner.runVerify', () => {
       lines.push(`u${i}@x.com,N${i},L,Estudiante,G1,L1,pw`);
     }
     const client = recordingClient();
-    const out = await runVerify({ client, csvString: lines.join('\n'), schoolMap: { G1: 'S1' }, concurrency: 6 });
+    const out = await runVerify({ client, csvString: lines.join('\n'), concurrency: 6 });
 
     expect(out.results.map((r) => r.email)).toEqual(lines.slice(1).map((line) => line.split(',')[0]));
     expect(client.calls.filter((c) => c[0] === 'getGroupByCode')).toHaveLength(1);
@@ -130,7 +139,7 @@ describe('verifyRunner.runVerify', () => {
       }
     });
     const csv = [HEADER, 'a@x.com,Ann,Lee,Estudiante,G1,L1,pw', 't@x.com,Tea,Cher,Estudiante,G1,L1,pw'].join('\n');
-    const out = await runVerify({ client, csvString: csv, schoolMap: { G1: 'S1' } });
+    const out = await runVerify({ client, csvString: csv });
 
     expect(out.results.map((r) => [r.status, r.detail])).toEqual([
       [STATUS.ERROR, 'SRV_ERR'],
@@ -138,5 +147,25 @@ describe('verifyRunner.runVerify', () => {
     ]);
     expect(attempts).toBe(2);
     expect(out.allOk).toBe(false);
+  });
+
+  it('rejects, checking no row, when the school lookup fails', async () => {
+    const client = recordingClient({
+      async findSchoolGroupsByCode() {
+        const err = new Error('Request failed with status code 404');
+        err.response = { status: 404, data: 'Cannot GET /schools-groups' };
+        throw err;
+      }
+    });
+    await expect(runVerify({ client, csvString: CSV })).rejects.toThrow(/colegio del grupo G1 \(GET \/schools-groups\).*No se ha procesado ninguna fila/);
+    expect(client.calls).toEqual([]);
+  });
+
+  it('a row whose codes are in different schools is school-not-mapped', async () => {
+    const client = recordingClient({ findSchoolGroupsByCode: async (code) => [{ code, school_guid: code === 'G1' ? 'S1' : 'S2' }] });
+    const csv = [HEADER, 'a@x.com,Ann,Lee,Estudiante,"G1,G2",L1,pw'].join('\n');
+    const out = await runVerify({ client, csvString: csv });
+    expect(out.results).toEqual([{ email: 'a@x.com', name: 'Ann', status: STATUS.SCHOOL_NOT_MAPPED, detail: 'groups-in-several-schools(G1: S1; G2: S2)' }]);
+    expect(client.calls).toEqual([]);
   });
 });

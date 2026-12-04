@@ -46,10 +46,6 @@ describe('librosylibrosImport additions over the original', () => {
     expect(IMPORT_LIB.validateRow(rows[2]).user.password).toBe('');
     expect(IMPORT_LIB.validateRow(rows[4])).toEqual({ valid: false, reason: 'invalid-field-count' });
   });
-
-  it('parses semicolon school maps with trailing columns', () => {
-    expect(IMPORT_LIB.parseSchoolMap('code;school_guid;\r\nG1;S1;\r\n G2 ; S2 ;x\r\nG3;;\r\n')).toEqual({ G1: 'S1', G2: 'S2' });
-  });
 });
 
 describe('pool.mapWithConcurrency', () => {

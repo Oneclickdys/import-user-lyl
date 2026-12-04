@@ -68,7 +68,6 @@
   dl.kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; font-size: 14px; }
   dl.kv dt { color: var(--muted); }
   dl.kv dd { margin: 0; word-break: break-word; }
-  details summary { cursor: pointer; font-weight: 600; margin-bottom: 8px; }
   @media (max-width: 560px) { .grid2 { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -96,21 +95,14 @@
       <label class="field" for="file">CSV de usuarios</label>
       <input id="file" name="file" type="file" accept=".csv,.txt,text/csv" multiple required>
       <ul id="fileList" class="filelist"></ul>
-      <p class="hint">Puedes seleccionar varios archivos: se procesan juntos y el informe indica de qué archivo es cada fila. Columnas en este orden: correo, Nombre, Apellido, Rol (Estudiante / Profesor / Docente), grupo ID (uno o varios separados por comas), Código de licencia, contraseña. La primera fila es la cabecera. Vale con comas, punto y coma o tabuladores.</p>
+      <p class="hint">Puedes seleccionar varios archivos: se procesan juntos y el informe indica de qué archivo es cada fila. Columnas en este orden: correo, Nombre, Apellido, Rol (Estudiante / Profesor / Docente), grupo ID (uno o varios separados por comas), Código de licencia, contraseña. La primera fila es la cabecera. Vale con comas, punto y coma o tabuladores. El colegio de cada grupo se pregunta a i2c por su código.</p>
 
       <div class="modes" role="radiogroup" aria-label="Modo">
-        <label class="mode"><input type="radio" name="mode" value="dry-run" checked><span>Simulación<small>No escribe nada. Valida filas, duplicados y colegios.</small></span></label>
+        <label class="mode"><input type="radio" name="mode" value="dry-run" checked><span>Simulación<small>No escribe nada. Valida filas y duplicados, y busca en i2c el colegio de cada grupo.</small></span></label>
         <label class="mode live"><input type="radio" name="mode" value="live"><span>Importación real<small>Crea usuarios, los enlaza a sus grupos y canjea licencias.</small></span></label>
       </div>
 
       <label class="check"><input id="changePassword" type="checkbox" checked><span>Obligar a cambiar la contraseña en el primer acceso<br><small class="muted">Desmárcalo si el colegio debe entrar con la contraseña del CSV.</small></span></label>
-
-      <details>
-        <summary>Opciones avanzadas</summary>
-        <label class="field" for="schoolMap">Mapa de grupos a colegios solo para esta ejecución</label>
-        <input id="schoolMap" name="schoolMap" type="file" accept=".csv,text/csv">
-        <p class="hint">Normalmente déjalo vacío: el colegio sale de la fuente elegida en Configuración (<span id="sourceNow">…</span>). Si subes un mapa aquí, se usa solo ese en esta ejecución.</p>
-      </details>
 
       <div class="actions">
         <button id="runImport" class="primary" type="submit">Simular importación</button>
@@ -154,12 +146,6 @@
           <p class="hint">Si i2c tarda más, la fila sale como "sin respuesta" y hay que verificarla.</p>
         </div>
       </div>
-      <label class="field" for="setSchoolSource">De dónde sale el colegio de cada grupo</label>
-      <select id="setSchoolSource">
-        <option value="map">Mapa de grupos a colegios (CSV de abajo)</option>
-        <option value="i2c">Preguntar a i2c (busca cada código de grupo en i2c)</option>
-      </select>
-      <p class="hint">Con "Preguntar a i2c" no hace falta mantener el mapa: antes de procesar las filas se consulta en i2c el colegio de cada código de grupo del CSV. Un código que i2c no conoce, o que está en varios colegios, deja esas filas sin importar. Si i2c no responde, la ejecución se para sin tocar nada.</p>
       <label class="check"><input id="setChangePassword" type="checkbox"><span>Por defecto, obligar a cambiar la contraseña en el primer acceso<br><small class="muted">Es el valor con el que aparece marcada la casilla en la pestaña Importar.</small></span></label>
       <div class="actions">
         <button class="primary" type="submit">Guardar</button>
@@ -167,28 +153,6 @@
       </div>
       <p class="hint" id="settingsMeta"></p>
       <div id="settingsMsg"></div>
-    </form>
-
-    <form id="mapForm" class="card">
-      <h2>Mapa de grupos a colegios</h2>
-      <p id="mapInfo" class="muted"></p>
-      <div class="links"><a href="/api/settings/school-map.csv">Descargar el mapa actual</a></div>
-      <label class="field" for="mapFile" style="margin-top:14px">Subir mapa (CSV con columnas code, school_guid)</label>
-      <input id="mapFile" type="file" accept=".csv,text/csv" required>
-      <div class="grid2" style="margin-top:10px">
-        <div>
-          <label class="field" for="mapMode">Qué hacer</label>
-          <select id="mapMode">
-            <option value="merge">Añadir o actualizar estos códigos</option>
-            <option value="replace">Reemplazar el mapa entero</option>
-          </select>
-        </div>
-      </div>
-      <div class="actions" style="margin-top:14px">
-        <button class="primary" type="submit">Subir mapa</button>
-        <button id="mapReset" type="button">Volver al mapa incluido</button>
-      </div>
-      <div id="mapMsg"></div>
     </form>
 
     <div class="card">
@@ -286,7 +250,6 @@
 
     var data = new FormData();
     files.forEach(function (f) { data.append('file', f); });
-    if ($('schoolMap').files[0]) { data.append('schoolMap', $('schoolMap').files[0]); }
     if (type === 'import') {
       data.append('live', live ? '1' : '0');
       data.append('changePassword', $('changePassword').checked ? '1' : '0');
@@ -338,7 +301,7 @@
     $('jobTitle').textContent = (MODE_LABELS[job.mode] || job.mode) + ' · ' + (job.fileName || '');
     var p = job.progress || { processed: 0, total: 0 };
     var lk = job.schoolLookup;
-    var where = job.schoolSource === 'i2c' ? ' · colegios desde i2c' + (lk ? ' (' + lk.found + ' de ' + lk.codes + ' grupos encontrados)' : '') : job.schoolSource === 'upload' ? ' · mapa subido para esta ejecución' : job.schoolSource === 'map' ? ' · colegios desde el mapa' : '';
+    var where = lk ? ' · ' + lk.found + ' de ' + lk.codes + ' grupos encontrados en i2c' : '';
     var step = p.phase === 'school-lookup' ? p.processed + ' / ' + p.total + ' grupos buscados en i2c' : p.processed + ' / ' + p.total + ' usuarios';
     $('jobStatus').textContent = (STATUS_LABELS[job.status] || job.status) + ' · ' + step + where + ' · lanzada por ' + job.user + ' el ' + fmtDate(job.createdAt);
     $('jobProgress').max = Math.max(1, p.total);
@@ -398,13 +361,8 @@
     $('setConcurrency').value = s.settings.concurrency;
     $('setTimeout').value = s.settings.httpTimeoutSeconds;
     $('setChangePassword').checked = s.settings.defaultChangePassword === 1;
-    $('setSchoolSource').value = s.settings.schoolSource === 'i2c' ? 'i2c' : 'map';
-    $('sourceNow').textContent = s.settings.schoolSource === 'i2c' ? 'ahora, preguntar a i2c' : 'ahora, el mapa de grupos a colegios';
-    $('settingsMeta').textContent = 'Por defecto: ' + s.defaults.concurrency + ' en paralelo, ' + s.defaults.httpTimeoutSeconds + ' s, ' + (s.defaults.defaultChangePassword === 1 ? 'obligar a cambiar contraseña' : 'mantener la contraseña del CSV') + ', colegio desde ' + (s.defaults.schoolSource === 'i2c' ? 'i2c' : 'el mapa') + '.' +
+    $('settingsMeta').textContent = 'Por defecto: ' + s.defaults.concurrency + ' en paralelo, ' + s.defaults.httpTimeoutSeconds + ' s, ' + (s.defaults.defaultChangePassword === 1 ? 'obligar a cambiar contraseña' : 'mantener la contraseña del CSV') + '.' +
       (s.updatedBy ? ' Último cambio: ' + s.updatedBy + ', ' + fmtDate(s.updatedAt) + '.' : '');
-    var m = s.schoolMap || {};
-    $('mapInfo').textContent = m.count + ' códigos de grupo · ' + (m.source === 'custom' ? 'mapa subido desde esta página' : 'mapa incluido en el código') + (m.updatedBy ? ' · último cambio: ' + m.updatedBy + ', ' + fmtDate(m.updatedAt) : '') + (s.settings.schoolSource === 'i2c' ? ' · ahora no se usa: el colegio se pregunta a i2c' : '');
-    $('mapReset').disabled = m.source !== 'custom';
     var r = s.readonly || {};
     $('readonly').innerHTML = [
       ['Servidor i2c', r.baseUrl],
@@ -429,7 +387,7 @@
 
   $('settingsForm').addEventListener('submit', function (e) {
     e.preventDefault();
-    var body = { concurrency: Number($('setConcurrency').value), httpTimeoutSeconds: Number($('setTimeout').value), defaultChangePassword: $('setChangePassword').checked ? 1 : 0, schoolSource: $('setSchoolSource').value };
+    var body = { concurrency: Number($('setConcurrency').value), httpTimeoutSeconds: Number($('setTimeout').value), defaultChangePassword: $('setChangePassword').checked ? 1 : 0 };
     api('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body) }).then(function (res) {
       if (!res.ok) { msg($('settingsMsg'), 'error', esc(res.body.error || 'Error')); return; }
       renderSettings(res.body); msg($('settingsMsg'), 'ok', 'Configuración guardada.');
@@ -441,29 +399,6 @@
       if (!res.ok) { msg($('settingsMsg'), 'error', esc(res.body.error || 'Error')); return; }
       renderSettings(res.body); msg($('settingsMsg'), 'ok', 'Valores por defecto restaurados.');
     }).catch(function (err) { msg($('settingsMsg'), 'error', esc(err.message)); });
-  });
-
-  $('mapForm').addEventListener('submit', function (e) {
-    e.preventDefault();
-    var f = $('mapFile').files[0];
-    if (!f) { msg($('mapMsg'), 'error', 'Elige el CSV del mapa.'); return; }
-    var mode = $('mapMode').value;
-    if (mode === 'replace' && !window.confirm('Vas a reemplazar el mapa entero: los códigos que no estén en "' + f.name + '" dejarán de funcionar. ¿Seguro?')) { return; }
-    var data = new FormData(); data.append('schoolMap', f); data.append('mode', mode);
-    api('/api/settings/school-map', { method: 'POST', body: data }).then(function (res) {
-      if (!res.ok) { msg($('mapMsg'), 'error', esc(res.body.error || 'Error')); return; }
-      var sm = res.body.summary;
-      renderSettings(res.body);
-      msg($('mapMsg'), 'ok', 'Mapa actualizado: ' + sm.added + ' códigos nuevos, ' + sm.changed + ' cambiados' + (mode === 'replace' ? ', ' + sm.removed + ' quitados' : '') + '. Total: ' + sm.count + '.');
-      $('mapFile').value = '';
-    }).catch(function (err) { msg($('mapMsg'), 'error', esc(err.message)); });
-  });
-  $('mapReset').addEventListener('click', function () {
-    if (!window.confirm('¿Volver al mapa incluido en el código? Se perderán los códigos subidos desde esta página.')) { return; }
-    api('/api/settings/school-map/reset', { method: 'POST' }).then(function (res) {
-      if (!res.ok) { msg($('mapMsg'), 'error', esc(res.body.error || 'Error')); return; }
-      renderSettings(res.body); msg($('mapMsg'), 'ok', 'Se usa de nuevo el mapa incluido.');
-    }).catch(function (err) { msg($('mapMsg'), 'error', esc(err.message)); });
   });
 
   // ---------- Start ----------

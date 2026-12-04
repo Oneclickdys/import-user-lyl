@@ -7,6 +7,10 @@ const { loadConfig } = require('../../lib/config');
 const SESSION = require('../../lib/session');
 const { isAllowedProfile } = require('../../lib/googleAuth');
 const { SESSION_COOKIE, STATE_COOKIE } = require('../../lib/auth');
+const { schoolsGroupsResponse } = require('../helpers/schools');
+
+// School of each group code, as i2c answers it in GET /schools-groups.
+const SCHOOLS = { '24FvM8': 'SCHOOL-X', NEW001: 's-new' };
 
 const SECRET = 'x'.repeat(40);
 const HEADER = 'correo,Nombre,Apellido,Rol,grupo ID,Codigo de licencia,contraseña';
@@ -42,7 +46,7 @@ function stubAxios() {
     },
     async get(url, cfg) {
       calls.push(['get', url, cfg]);
-      return { data: { data: null } };
+      return schoolsGroupsResponse(SCHOOLS, url, cfg) || { data: { data: null } };
     }
   };
 }
@@ -258,7 +262,7 @@ describe('settings', () => {
   it('reads, validates, updates and resets settings and applies them to jobs', async () => {
     const { app, axios } = setup({ APP_USERS: 'sd:secret', IMPORT_CONCURRENCY: '2' });
     const s = await request(app).get('/api/settings').auth('sd', 'secret').expect(200);
-    expect(s.body.settings).toEqual({ concurrency: 2, defaultChangePassword: 1, httpTimeoutSeconds: 60, schoolSource: 'map' });
+    expect(s.body.settings).toEqual({ concurrency: 2, defaultChangePassword: 1, httpTimeoutSeconds: 60 });
     expect(s.body.persistent).toBe(false);
     expect(s.body.readonly).toMatchObject({ baseUrl: 'https://i2c.test', google: true, allowedDomains: ['oneclick.es'], adminConfigured: true });
     expect(JSON.stringify(s.body)).not.toContain('jwt');
@@ -270,7 +274,7 @@ describe('settings', () => {
     await request(app).put('/api/settings').auth('sd', 'secret').set('Content-Type', 'application/json').send('{bad').expect(400);
 
     const ok = await request(app).put('/api/settings').auth('sd', 'secret').send({ concurrency: 4, httpTimeoutSeconds: 30, defaultChangePassword: 0 }).expect(200);
-    expect(ok.body.settings).toEqual({ concurrency: 4, defaultChangePassword: 0, httpTimeoutSeconds: 30, schoolSource: 'map' });
+    expect(ok.body.settings).toEqual({ concurrency: 4, defaultChangePassword: 0, httpTimeoutSeconds: 30 });
     expect(ok.body.updatedBy).toBe('sd');
 
     const job = await request(app).post('/api/import?wait=1').auth('sd', 'secret').field('live', '1').attach('file', Buffer.from(HEADER + '\na@x.com,A,B,Estudiante,24FvM8,L1,pw\n'), 'u.csv').expect(200);
@@ -278,62 +282,33 @@ describe('settings', () => {
     const batch = axios.calls.find((c) => c[1].includes('/front/school-admin/'));
     expect(batch[2].users[0].change_password).toBe(0);
     expect(batch[3].timeout).toBe(30000);
+    expect(batch[1]).toBe('https://i2c.test/front/school-admin/SCHOOL-X/users');
+    // The school lookup uses the configured timeout too.
+    const lookup = axios.calls.find((c) => c[0] === 'get' && c[1].endsWith('/schools-groups'));
+    expect(lookup[2].timeout).toBe(30000);
+    expect(s.body.schoolMap).toBeUndefined();
 
     const reset = await request(app).post('/api/settings/reset').auth('sd', 'secret').expect(200);
-    expect(reset.body.settings).toEqual({ concurrency: 2, defaultChangePassword: 1, httpTimeoutSeconds: 60, schoolSource: 'map' });
-  });
-
-  it('merges, replaces, downloads and resets the school map', async () => {
-    const { app } = setup({ APP_USERS: 'sd:secret' });
-    const before = (await request(app).get('/api/settings').auth('sd', 'secret')).body.schoolMap;
-    expect(before.source).toBe('bundled');
-    expect(before.count).toBeGreaterThan(2000);
-
-    const merged = await request(app)
-      .post('/api/settings/school-map')
-      .auth('sd', 'secret')
-      .field('mode', 'merge')
-      .attach('schoolMap', Buffer.from('code;school_guid\nNEW001;school-new\n24FvM8;changed-guid\n'), 'm.csv')
-      .expect(200);
-    expect(merged.body.summary).toMatchObject({ added: 1, changed: 1, count: before.count + 1 });
-    expect(merged.body.schoolMap).toMatchObject({ source: 'custom', updatedBy: 'sd', mode: 'merge' });
-
-    // The new code is used by the next job.
-    const job = await request(app).post('/api/import?wait=1').auth('sd', 'secret').attach('file', Buffer.from(HEADER + '\na@x.com,A,B,Estudiante,NEW001,L1,pw\n'), 'u.csv').expect(200);
-    expect(job.body.results[0].detail).toContain('school(school-new)');
-
-    const csv = await request(app).get('/api/settings/school-map.csv').auth('sd', 'secret').expect(200);
-    expect(csv.text).toContain('NEW001,school-new');
-    expect(csv.text).toContain('24FvM8,changed-guid');
-
-    const replaced = await request(app).post('/api/settings/school-map').auth('sd', 'secret').field('mode', 'replace').attach('schoolMap', Buffer.from('code,school_guid\nONLY,s1\n'), 'm.csv').expect(200);
-    expect(replaced.body.summary).toMatchObject({ count: 1, added: 1, removed: before.count + 1 });
-
-    await request(app).post('/api/settings/school-map').auth('sd', 'secret').attach('schoolMap', Buffer.from('code\nx\n'), 'm.csv').expect(400);
-    await request(app).post('/api/settings/school-map').auth('sd', 'secret').expect(400);
-
-    const reset = await request(app).post('/api/settings/school-map/reset').auth('sd', 'secret').expect(200);
-    expect(reset.body.schoolMap).toMatchObject({ source: 'bundled', count: before.count });
+    expect(reset.body.settings).toEqual({ concurrency: 2, defaultChangePassword: 1, httpTimeoutSeconds: 60 });
   });
 
   it('refuses setting changes while a job runs', async () => {
     const config = loadConfig({ APP_USERS: 'sd:secret', ADMIN_TOKEN: 't' });
     let release;
     const gate = new Promise((r) => (release = r));
-    const app = createApp({ config, axios: { post: async () => { await gate; return { data: { data: [{ guid: 'g' }] } }; } }, log: () => {} });
+    const app = createApp({ config, axios: { post: async () => { await gate; return { data: { data: [{ guid: 'g' }] } }; }, get: async (url, cfg) => schoolsGroupsResponse(SCHOOLS, url, cfg) }, log: () => {} });
     await request(app).post('/api/import').auth('sd', 'secret').field('live', '1').attach('file', Buffer.from(HEADER + '\na@x.com,A,B,Estudiante,24FvM8,L1,pw\n'), 'u.csv').expect(202);
     await request(app).put('/api/settings').auth('sd', 'secret').send({ concurrency: 3 }).expect(409);
-    await request(app).post('/api/settings/school-map').auth('sd', 'secret').attach('schoolMap', Buffer.from('code,school_guid\nA,b\n'), 'm.csv').expect(409);
+    await request(app).post('/api/settings/reset').auth('sd', 'secret').expect(409);
     release();
   });
 });
 
 describe('persistence (DATA_DIR)', () => {
-  it('keeps settings, school map and job history across restarts and marks cut-off jobs', async () => {
+  it('keeps settings and job history across restarts and marks cut-off jobs', async () => {
     const dir = tmpDir();
     const first = setup({ APP_USERS: 'sd:secret', DATA_DIR: dir });
     await request(first.app).put('/api/settings').auth('sd', 'secret').send({ concurrency: 3 }).expect(200);
-    await request(first.app).post('/api/settings/school-map').auth('sd', 'secret').field('mode', 'merge').attach('schoolMap', Buffer.from('code,school_guid\nNEW001,s-new\n'), 'm.csv').expect(200);
     const done = await request(first.app).post('/api/import?wait=1').auth('sd', 'secret').attach('file', Buffer.from(HEADER + '\na@x.com,A,B,Estudiante,NEW001,L1,pw\n'), 'u.csv').expect(200);
 
     // Simulate a job cut off by a restart.
@@ -347,7 +322,8 @@ describe('persistence (DATA_DIR)', () => {
     const s = (await request(second.app).get('/api/settings').auth('sd', 'secret')).body;
     expect(s.persistent).toBe(true);
     expect(s.settings.concurrency).toBe(3);
-    expect(s.schoolMap.source).toBe('custom');
+    expect(s.schoolMap).toBeUndefined();
+    expect(FS.existsSync(PATH.join(dir, 'schoolMap.csv'))).toBe(false);
 
     const jobs = (await request(second.app).get('/api/jobs').auth('sd', 'secret')).body;
     expect(jobs.map((j) => j.id).sort()).toEqual([cutId, done.body.id].sort());
@@ -391,18 +367,5 @@ describe('review follow-ups', () => {
       .expect(200);
     expect(res.body.fileName).toBe('a.csv, a.csv (2)');
     expect(res.body.results.map((r) => r.file)).toEqual(['a.csv', 'a.csv (2)']);
-  });
-
-  it('rolls the school map back when settings.json cannot be written', async () => {
-    const dir = tmpDir();
-    const { app } = setup({ APP_USERS: 'sd:secret', DATA_DIR: dir });
-    const before = (await request(app).get('/api/settings').auth('sd', 'secret')).body.schoolMap.count;
-    // Make settings.json a directory so writing it fails.
-    FS.mkdirSync(PATH.join(dir, 'settings.json'));
-    const res = await request(app).post('/api/settings/school-map').auth('sd', 'secret').field('mode', 'replace').attach('schoolMap', Buffer.from('code,school_guid\nONLY,s1\n'), 'm.csv');
-    expect(res.status).toBe(500);
-    const after = (await request(app).get('/api/settings').auth('sd', 'secret')).body.schoolMap;
-    expect(after).toMatchObject({ source: 'bundled', count: before });
-    expect(FS.existsSync(PATH.join(dir, 'schoolMap.csv'))).toBe(false);
   });
 });

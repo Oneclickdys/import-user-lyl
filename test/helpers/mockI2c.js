@@ -10,6 +10,10 @@
  *   noguid    -> created without guid                  slow    -> answers after `slowMs`
  *   license EXPIRED -> 400 with an { error, message } object
  *
+ * state.down and state.tokenExpired are `true` (every request) or a function
+ * (req) => boolean, e.g. to keep the school lookup working while the row
+ * calls fail: down -> HTTP 500, tokenExpired -> 401 "expired JWT".
+ *
  * GET /schools-groups (school lookup) answers from state.schoolGroups, an
  * array of { guid, school_guid, school_name, name, code }. state.schoolsGroupsMode:
  *   'fixed'   (default) exact `code` filter, like i2c_v2 with the fix
@@ -25,13 +29,14 @@ function createMockI2c(options) {
   const app = EXPRESS();
   app.use(EXPRESS.json());
 
-  const state = { users: {}, groups: {}, licenses: {}, loginFails: false, down: false, schoolGroups: [], schoolsGroupsMode: 'fixed' };
+  const state = { users: {}, groups: {}, licenses: {}, loginFails: false, down: false, tokenExpired: false, schoolGroups: [], schoolsGroupsMode: 'fixed' };
+  const applies = (flag, req) => (typeof flag === 'function' ? Boolean(flag(req)) : Boolean(flag));
   const calls = [];
   const guidOf = (email) => 'u-' + Buffer.from(String(email).toLowerCase()).toString('hex').slice(0, 16);
 
   app.use((req, res, next) => {
     calls.push({ method: req.method, url: req.originalUrl, authorization: req.headers.authorization, body: req.method === 'POST' ? req.body : undefined });
-    if (state.down) {
+    if (applies(state.down, req)) {
       return res.status(500).send('Internal Server Error');
     }
     return next();
@@ -44,7 +49,7 @@ function createMockI2c(options) {
     return res.json({ data: { token: 'JWT-ADMIN' } });
   });
 
-  app.use((req, res, next) => (req.headers.authorization === 'JWT-ADMIN' ? next() : res.status(401).json({ message: 'expired JWT' })));
+  app.use((req, res, next) => (req.headers.authorization === 'JWT-ADMIN' && !applies(state.tokenExpired, req) ? next() : res.status(401).json({ message: 'expired JWT' })));
 
   app.post('/front/school-admin/:school/users', async (req, res) => {
     const user = req.body.users[0];
