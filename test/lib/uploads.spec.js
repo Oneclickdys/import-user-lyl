@@ -6,10 +6,12 @@ const request = require('supertest');
 const CSV_PARSE = require('csv-parse/sync');
 const { createApp } = require('../../lib/app');
 const { loadConfig } = require('../../lib/config');
+const { schoolsGroupsResponse } = require('../helpers/schools');
 
 const HEADER = 'correo,Nombre,Apellido,Rol,grupo ID,Codigo de licencia,contraseña';
 const ROW = 'a@x.com,Ann,Lee,Estudiante,G1,L1,pw';
-const MAP = 'code,school_guid\nG1,SCHOOL-1\n';
+// School of each group code, as i2c answers it in GET /schools-groups.
+const SCHOOLS = { G1: 'SCHOOL-1', G2: 'SCHOOL-1' };
 const AUTH = ['sd', 'secret'];
 
 function makeAxios() {
@@ -26,8 +28,8 @@ function makeAxios() {
       }
       return { data: { data: {} } };
     },
-    async get() {
-      return { data: { data: null } };
+    async get(url, config) {
+      return schoolsGroupsResponse(SCHOOLS, url, config) || { data: { data: null } };
     }
   };
 }
@@ -44,8 +46,9 @@ function upload(app, path, content, options) {
     .post(path)
     .auth(...AUTH)
     .attach('file', Buffer.isBuffer(content) ? content : Buffer.from(content), opts.fileName || 'u.csv');
-  if (opts.map !== null) {
-    req.attach('schoolMap', Buffer.isBuffer(opts.map) ? opts.map : Buffer.from(opts.map === undefined ? MAP : opts.map), 'map.csv');
+  if (opts.map !== undefined) {
+    // No longer accepted: only used to check that it is refused.
+    req.attach('schoolMap', Buffer.from(opts.map), 'map.csv');
   }
   Object.keys(opts.fields || {}).forEach((key) => req.field(key, opts.fields[key]));
   return req;
@@ -105,16 +108,13 @@ describe('uploads', () => {
     const { app } = setup({ MAX_UPLOAD_MB: '1' });
     const cases = [
       ['malformed users CSV', upload(app, '/api/import', HEADER + '\na@x.com,"unterminated,b,Estudiante,G1,L,pw\n'), /CSV de usuarios no se puede leer.*line 2/],
-      ['malformed school map', upload(app, '/api/import', HEADER + '\n' + ROW, { map: 'code,school_guid\n"G1,S1\n' }), /mapa de colegios no se puede leer/],
       ['xlsx as users file', upload(app, '/api/verify', Buffer.from('PK\u0003\u0004....')), /Excel/],
-      ['xlsx as school map', upload(app, '/api/import', HEADER + '\n' + ROW, { map: Buffer.from('PK\u0003\u0004....') }), /mapa de colegios parece un Excel/],
       ['empty users file', upload(app, '/api/import', ''), /no tiene filas de datos/],
       ['header only', upload(app, '/api/import', HEADER + '\r\n'), /no tiene filas de datos/],
-      ['empty school map', upload(app, '/api/import', HEADER + '\n' + ROW, { map: '' }), /mapa de colegios está vacío/],
-      ['header-only school map', upload(app, '/api/verify', HEADER + '\n' + ROW, { map: 'code,school_guid\n' }), /mapa de colegios está vacío/],
-      ['one-column school map', upload(app, '/api/import', HEADER + '\n' + ROW, { map: 'code\nG1\nG2\n' }), /mapa de colegios está vacío/],
+      ['school map (no longer used)', upload(app, '/api/import', HEADER + '\n' + ROW, { map: 'code,school_guid\nG1,SCHOOL-1\n' }), /mapa de colegios ya no se usa.*se pregunta a i2c/],
+      ['school map on verify', upload(app, '/api/verify', HEADER + '\n' + ROW, { map: 'code,school_guid\nG1,SCHOOL-1\n' }), /mapa de colegios ya no se usa/],
+      ['school map without users file', request(app).post('/api/import').auth(...AUTH).attach('schoolMap', Buffer.from('code,school_guid\nG1,SCHOOL-1\n'), 'map.csv'), /mapa de colegios ya no se usa/],
       ['too large', upload(app, '/api/import', Buffer.alloc(1024 * 1024 + 10, 'a')), /supera el máximo de 1 MB/],
-      ['too large school map', upload(app, '/api/import', HEADER + '\n' + ROW, { map: Buffer.alloc(1024 * 1024 + 10, 'a') }), /supera el máximo de 1 MB/],
       ['unexpected file field', request(app).post('/api/import').auth(...AUTH).attach('other', Buffer.from(ROW), 'u.csv'), /Campo de archivo no reconocido \("other"\)/],
       ['file sent as a text field', request(app).post('/api/import').auth(...AUTH).field('file', ROW), /Falta el CSV/],
       ['not multipart', request(app).post('/api/import').auth(...AUTH).send({ file: 'x' }), /Falta el CSV/]
@@ -126,14 +126,6 @@ describe('uploads', () => {
     }
     // None of those started a job.
     expect((await request(app).get('/api/jobs').auth(...AUTH)).body).toEqual([]);
-  });
-
-  it('falls back to the bundled school map and reports when it is unreadable', async () => {
-    const bundled = await upload(setup().app, '/api/import?wait=1', HEADER + '\na@x.com,Ann,Lee,Estudiante,24FvM8,L1,pw', { map: null }).expect(200);
-    expect(bundled.body.results[0].detail).toContain('in school(84e63240-7a5a-11f1-8903-bb824ed24bc0)');
-
-    const missing = await upload(setup({ SCHOOL_MAP_PATH: '/nonexistent/map.csv' }).app, '/api/import', HEADER + '\n' + ROW, { map: null }).expect(500);
-    expect(missing.body.error).toMatch(/No se pudo leer el mapa/);
   });
 
   it('handles the CSV shapes Excel produces', async () => {
@@ -152,7 +144,7 @@ describe('uploads', () => {
       'CR-only line endings': Buffer.from(semi.replace(/\r\n/g, '\r'), 'utf8')
     };
     for (const name of Object.keys(variants)) {
-      const res = await upload(app, '/api/import?wait=1', variants[name], { map: 'code;school_guid;\r\nG1;SCHOOL-1;\r\n' }).expect(200);
+      const res = await upload(app, '/api/import?wait=1', variants[name]).expect(200);
       expect([name, res.body.results.map((row) => [row.email, row.name, row.status])]).toEqual([name, expected]);
       expect(res.body.results[1].detail).toBe('would-create+link-groups(G1,G2) in school(SCHOOL-1); would-redeem(L2)');
     }

@@ -6,7 +6,6 @@ const {
   parseGroupCodes,
   validateRow,
   dedupeRows,
-  parseSchoolMap,
   summarize
 } = require('../../lib/librosylibrosImport');
 
@@ -363,34 +362,6 @@ describe('librosylibrosImport', () => {
       const results = [{ status: 'created' }, {}, { status: undefined }];
 
       expect(summarize(results)).toEqual({ created: 1, unknown: 2 });
-    });
-  });
-
-  describe('parseSchoolMap', () => {
-    it('should map group codes to school guids, dropping the header', () => {
-      const csv = 'grupo,escuela\nGRP-1,SCHOOL-A\nGRP-2,SCHOOL-B\n';
-
-      expect(parseSchoolMap(csv)).toEqual({ 'GRP-1': 'SCHOOL-A', 'GRP-2': 'SCHOOL-B' });
-    });
-
-    it('should trim codes and guids', () => {
-      const csv = 'grupo,escuela\n  GRP-1 , SCHOOL-A \n';
-
-      expect(parseSchoolMap(csv)).toEqual({ 'GRP-1': 'SCHOOL-A' });
-    });
-
-    it('should skip rows missing a code or a guid', () => {
-      const csv = 'grupo,escuela\nGRP-1,SCHOOL-A\n,SCHOOL-B\nGRP-3,\n';
-
-      expect(parseSchoolMap(csv)).toEqual({ 'GRP-1': 'SCHOOL-A' });
-    });
-
-    it('should return {} for empty input', () => {
-      expect(parseSchoolMap('')).toEqual({});
-    });
-
-    it('should return {} when only a header is present', () => {
-      expect(parseSchoolMap('grupo,escuela\n')).toEqual({});
     });
   });
 });

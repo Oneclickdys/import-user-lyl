@@ -9,9 +9,13 @@ const CSV_PARSE = require('csv-parse/sync');
 const { createApp } = require('../../lib/app');
 const { loadConfig } = require('../../lib/config');
 const { createMockI2c } = require('../helpers/mockI2c');
+const { schoolGroupsFrom } = require('../helpers/schools');
 
 const HEADER = 'correo,Nombre,Apellido,Rol,grupo ID,Codigo de licencia,contraseña';
-const MAP = 'code,school_guid\nG1,SCHOOL-1\nG2,SCHOOL-1\nH1,SCHOOL-2\n';
+// School of each group code, as i2c answers it in GET /schools-groups.
+const SCHOOLS = { G1: 'SCHOOL-1', G2: 'SCHOOL-1', H1: 'SCHOOL-2' };
+const isLookup = (call) => call.url.startsWith('/schools-groups');
+const notLookup = (call) => !isLookup(call);
 const AUTH = ['sd', 'secret'];
 
 const USERS = [
@@ -34,6 +38,7 @@ describe('service end to end against a fake i2c', () => {
 
   beforeEach(async () => {
     mock = createMockI2c({ slowMs: 1500 });
+    mock.state.schoolGroups = schoolGroupsFrom(SCHOOLS);
     baseUrl = await mock.start();
   });
 
@@ -48,8 +53,7 @@ describe('service end to end against a fake i2c', () => {
     const req = request(app)
       .post(path)
       .auth(...AUTH)
-      .attach('file', Buffer.from(csv), 'usuarios.csv')
-      .attach('schoolMap', Buffer.from(MAP), 'map.csv');
+      .attach('file', Buffer.from(csv), 'usuarios.csv');
     Object.keys(fields || {}).forEach((key) => req.field(key, fields[key]));
     return req;
   }
@@ -58,10 +62,13 @@ describe('service end to end against a fake i2c', () => {
     return Object.fromEntries(results.map((row) => [row.email, row]));
   }
 
-  it('dry-run only logs in: nothing is written', async () => {
+  it('dry-run only logs in and asks the schools: nothing is written', async () => {
     const res = await post(makeApp(), '/api/import?wait=1', USERS).expect(200);
 
-    expect(mock.calls.map((call) => `${call.method} ${call.url}`)).toEqual(['POST /login']);
+    // One login, then one GET /schools-groups with the distinct codes of the valid rows.
+    expect(mock.calls.map((call) => `${call.method} ${call.url.split('?')[0]}`)).toEqual(['POST /login', 'GET /schools-groups']);
+    expect(mock.calls.filter(isLookup).map((call) => new URL('http://x' + call.url).searchParams.get('code'))).toEqual(['G1,G2,ZZ,H1']);
+    expect(res.body.schoolLookup).toEqual({ codes: 4, requests: 1, found: 3, notFound: 1, noSchool: 0, ambiguous: 0, invalid: 0, tooMany: 0, cancelled: false });
     expect(res.body.totalRows).toBe(10);
     expect(res.body.progress).toEqual({ processed: 9, total: 9 });
     expect(res.body.counts).toEqual({ 'dry-run': 6, 'skipped-duplicate': 1, 'skipped-unknown-role': 1, 'school-not-mapped': 1, 'skipped-invalid': 1 });
@@ -77,7 +84,7 @@ describe('service end to end against a fake i2c', () => {
     expect(rows['ana@x.com']).toEqual({ email: 'ana@x.com', name: 'Ana', status: 'created', detail: 'created+linked-groups(G1); redeemed(LIC1)' });
     expect(rows['bob@x.com'].detail).toBe('created+linked-groups(G1, G2); redeemed(LIC2)');
     expect(rows['conserje@x.com']).toMatchObject({ status: 'skipped-unknown-role', detail: 'unknown-role' });
-    expect(rows['nomap@x.com']).toMatchObject({ status: 'school-not-mapped', detail: 'no-school-for-group(ZZ)' });
+    expect(rows['nomap@x.com']).toMatchObject({ status: 'school-not-mapped', detail: 'no-school-for-group(ZZ: group-code-not-found-in-i2c)' });
     expect(rows['short@x.com']).toMatchObject({ status: 'skipped-invalid', detail: 'invalid-field-count' });
     expect(rows['createerr@x.com']).toMatchObject({ status: 'create-failed', detail: 'create-failed(USERNAME_EXIST)' });
     expect(rows['http500@x.com']).toMatchObject({ status: 'create-failed', detail: 'create-failed(boom)' });
@@ -86,19 +93,24 @@ describe('service end to end against a fake i2c', () => {
     // Result order: duplicates first, then rows in file order.
     expect(res.body.results.map((row) => row.email)).toEqual(['ANA@X.COM', 'ana@x.com', 'bob@x.com', 'conserje@x.com', 'nomap@x.com', 'short@x.com', 'createerr@x.com', 'http500@x.com', 'noguid@x.com', 'expired@x.com']);
 
+    // The schools are asked right after the login, before any write.
+    expect(isLookup(mock.calls[1])).toBe(true);
+    expect(mock.calls.slice(2).some(isLookup)).toBe(false);
+    const calls = mock.calls.filter(notLookup);
+
     // Exact wire format.
-    expect(mock.calls[0]).toEqual({ method: 'POST', url: '/login', authorization: undefined, body: { email: 'admin@mock', password: 'good' } });
-    expect(mock.calls[1]).toEqual({
+    expect(calls[0]).toEqual({ method: 'POST', url: '/login', authorization: undefined, body: { email: 'admin@mock', password: 'good' } });
+    expect(calls[1]).toEqual({
       method: 'POST',
       url: '/front/school-admin/SCHOOL-1/users',
       authorization: 'JWT-ADMIN', // raw token, no "Bearer " prefix
       body: { users: [{ email: 'ana@x.com', name: 'Ana', lastname: 'Pérez', username: 'ana@x.com', password: 'Secret.1', change_password: 1, update: 1, group: 'G1' }] }
     });
-    expect(mock.calls[2]).toEqual({ method: 'POST', url: `/users/${mock.guidOf('ana@x.com')}/redeem`, authorization: 'JWT-ADMIN', body: { code: 'LIC1' } });
+    expect(calls[2]).toEqual({ method: 'POST', url: `/users/${mock.guidOf('ana@x.com')}/redeem`, authorization: 'JWT-ADMIN', body: { code: 'LIC1' } });
     // Teacher: role "teacher", empty password -> Inicio.01, group string passed through untouched.
-    expect(mock.calls[3].body.users[0]).toEqual({ email: 'bob@x.com', name: 'Bob', lastname: 'Ray', username: 'bob@x.com', password: 'Inicio.01', change_password: 1, update: 1, role: 'teacher', group: 'G1, G2' });
+    expect(calls[3].body.users[0]).toEqual({ email: 'bob@x.com', name: 'Bob', lastname: 'Ray', username: 'bob@x.com', password: 'Inicio.01', change_password: 1, update: 1, role: 'teacher', group: 'G1, G2' });
     // One login, then per valid row: create (+ redeem when a guid came back).
-    expect(mock.calls.map((call) => call.url.replace(/u-[0-9a-f]+/, ':guid'))).toEqual([
+    expect(calls.map((call) => call.url.replace(/u-[0-9a-f]+/, ':guid'))).toEqual([
       '/login',
       '/front/school-admin/SCHOOL-1/users',
       '/users/:guid/redeem',
@@ -128,6 +140,8 @@ describe('service end to end against a fake i2c', () => {
     expect(rows['expired@x.com']).toMatchObject({ status: 'mismatch', detail: 'license-not-found(EXPIRED)' });
     expect(rows['nomap@x.com'].status).toBe('school-not-mapped');
     expect(res.body.links.duplicates).toBeNull();
+    // Verify asks i2c the schools too, in one request.
+    expect(mock.calls.filter(isLookup)).toHaveLength(1);
 
     expect(mock.calls.filter((call) => call.method !== 'GET').map((call) => call.url)).toEqual(['/login']);
     expect(mock.calls).toContainEqual({ method: 'GET', url: '/front/school-admin/SCHOOL-1/students?search=ana%40x.com&pageSize=50', authorization: 'JWT-ADMIN', body: undefined });
@@ -188,7 +202,8 @@ describe('service end to end against a fake i2c', () => {
 
   it('records i2c 500s per row (fixed ADMIN_TOKEN, no login) and finishes the job', async () => {
     const app = makeApp({ ADMIN_EMAIL: '', ADMIN_PASSWORD: '', ADMIN_TOKEN: 'JWT-ADMIN' });
-    mock.state.down = true;
+    // The school lookup answers; every row call gets a 500.
+    mock.state.down = (req) => !req.path.startsWith('/schools-groups');
 
     const imported = await post(app, '/api/import?wait=1', USERS, { live: '1' }).expect(200);
     expect(imported.body.counts['create-failed']).toBe(6);
@@ -200,9 +215,30 @@ describe('service end to end against a fake i2c', () => {
     expect(verified.body.counts.error).toBe(6);
   });
 
-  it('reports an expired admin token per row', async () => {
-    const res = await post(makeApp({ ADMIN_EMAIL: '', ADMIN_PASSWORD: '', ADMIN_TOKEN: 'old' }), '/api/import?wait=1', USERS, { live: '1' }).expect(200);
+  it('fails the job, writing nothing, when i2c answers 500 to the school lookup too', async () => {
+    const app = makeApp({ ADMIN_EMAIL: '', ADMIN_PASSWORD: '', ADMIN_TOKEN: 'JWT-ADMIN' });
+    mock.state.down = true;
+
+    for (const path of ['/api/import?wait=1', '/api/verify?wait=1']) {
+      const res = await post(app, path, USERS, { live: '1' }).expect(502);
+      expect(res.body.status).toBe('failed');
+      expect(res.body.error).toMatch(/No se pudo consultar en i2c el colegio de los grupos G1, G2, ZZ y 1 más \(GET \/schools-groups\).*No se ha procesado ninguna fila/);
+      expect(res.body.results).toBeUndefined();
+    }
+    expect(mock.calls.every(isLookup)).toBe(true);
+  });
+
+  it('reports an admin token that expires after the lookup per row', async () => {
+    mock.state.tokenExpired = (req) => !req.path.startsWith('/schools-groups');
+    const res = await post(makeApp({ ADMIN_EMAIL: '', ADMIN_PASSWORD: '', ADMIN_TOKEN: 'JWT-ADMIN' }), '/api/import?wait=1', USERS, { live: '1' }).expect(200);
     expect(byEmail(res.body.results)['ana@x.com'].detail).toBe('create-failed(expired JWT)');
+  });
+
+  it('fails the job with a token hint when the fixed admin token is already expired', async () => {
+    const res = await post(makeApp({ ADMIN_EMAIL: '', ADMIN_PASSWORD: '', ADMIN_TOKEN: 'old' }), '/api/import?wait=1', USERS, { live: '1' }).expect(502);
+    expect(res.body.status).toBe('failed');
+    expect(res.body.error).toMatch(/GET \/schools-groups\): expired JWT\..*no acepta el token admin/);
+    expect(mock.calls.filter(notLookup)).toEqual([]);
   });
 
   it('times out hung i2c calls per row (HTTP_TIMEOUT_SECONDS) and keeps going', async () => {

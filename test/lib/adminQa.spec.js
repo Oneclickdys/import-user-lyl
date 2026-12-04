@@ -2,8 +2,8 @@
 
 /*
  * Regression tests for the bugs found in the QA pass of the admin page
- * (login hardening, CSRF, settings validation, school map storage, job
- * history files, startup checks). No real Google or i2c is ever contacted.
+ * (login hardening, CSRF, settings validation, job history files,
+ * startup checks). No real Google or i2c is ever contacted.
  */
 
 const FS = require('fs');
@@ -17,6 +17,10 @@ const { createSettingsStore } = require('../../lib/settings');
 const { createJobStore } = require('../../lib/jobs');
 const { isAllowedProfile } = require('../../lib/googleAuth');
 const { SESSION_COOKIE, STATE_COOKIE } = require('../../lib/auth');
+const { schoolsGroupsResponse } = require('../helpers/schools');
+
+// School of each group code, as i2c answers it in GET /schools-groups.
+const SCHOOLS = { '24FvM8': 'SCHOOL-X' };
 
 const SECRET = 'x'.repeat(40);
 const HEADER = 'correo,Nombre,Apellido,Rol,grupo ID,Codigo de licencia,contraseña';
@@ -41,7 +45,7 @@ function stubAxios(delayMs) {
     },
     async get(url, cfg) {
       calls.push(['get', url, cfg]);
-      return { data: { data: null } };
+      return schoolsGroupsResponse(SCHOOLS, url, cfg) || { data: { data: null } };
     }
   };
 }
@@ -202,8 +206,10 @@ describe('settings validation', () => {
     const res = await request(app).post('/api/import?wait=1').auth(...AUTH).field('live', '1').attach('file', Buffer.from(HEADER + '\n' + rows + '\n'), 'u.csv').expect(200);
     const elapsed = Date.now() - started;
     expect(res.body.counts).toEqual({ created: 8 });
-    expect(axios.calls.length).toBe(16); // create + redeem per row
-    expect(axios.calls.every((c) => c[3].timeout === 7000)).toBe(true);
+    // One school lookup (a single group code), then create + redeem per row.
+    expect(axios.calls.map((c) => c[0])).toEqual(['get'].concat(Array(16).fill('post')));
+    expect(axios.calls[0][1]).toBe('https://i2c.test/schools-groups');
+    expect(axios.calls.every((c) => (c[0] === 'get' ? c[2] : c[3]).timeout === 7000)).toBe(true);
     // 16 calls x 40 ms one by one would take 640 ms; four rows at a time takes about 160 ms.
     expect(elapsed).toBeLessThan(480);
   });
@@ -212,7 +218,7 @@ describe('settings validation', () => {
     const { app, axios } = setup();
     const res = await request(app).post('/api/import?wait=1').auth(...AUTH).field('changePassword', '0').field('changePassword', '1').field('live', '0').field('live', '1').attach('file', Buffer.from(HEADER + '\na@x.com,A,B,Estudiante,24FvM8,,\n'), 'u.csv').expect(200);
     expect(res.body).toMatchObject({ mode: 'live', changePassword: 1 });
-    expect(axios.calls[0][2].users[0].change_password).toBe(1);
+    expect(axios.calls.find((c) => c[0] === 'post')[2].users[0].change_password).toBe(1);
   });
 
   it('ignores invalid values in a damaged settings.json', () => {
@@ -237,11 +243,8 @@ describe('settings validation', () => {
     const res = await request(app).put('/api/settings').auth(...AUTH).send({ concurrency: 7 }).expect(500);
     expect(res.body.error).toMatch(/No se pudo guardar en disco/);
     await request(app).post('/api/settings/reset').auth(...AUTH).expect(500);
-    const map = await request(app).post('/api/settings/school-map').auth(...AUTH).attach('schoolMap', Buffer.from('code,school_guid\nNEW001,s-new\n'), 'm.csv').expect(500);
-    expect(map.body.error).toMatch(/No se pudo guardar en disco/);
     const after = (await request(app).get('/api/settings').auth(...AUTH)).body;
     expect(after.settings.concurrency).toBe(2);
-    expect(after.schoolMap.source).toBe('bundled');
     expect(logs.some((l) => l.includes('[settings] error al guardar'))).toBe(true);
     // Jobs still run; only their history file is lost (and logged).
     const job = await request(app).post('/api/import?wait=1').auth(...AUTH).attach('file', Buffer.from(HEADER + '\na@x.com,A,B,Estudiante,24FvM8,,\n'), 'u.csv').expect(200);
@@ -251,47 +254,20 @@ describe('settings validation', () => {
   });
 });
 
-describe('school map storage', () => {
-  it('keeps codes with commas and quotes readable after merge, restart and replace', async () => {
+describe('leftovers of the removed school map', () => {
+  it('ignores a schoolMap.csv (even a damaged one) left in DATA_DIR by a previous version', async () => {
     const dir = tmpDir();
-    const first = setup({ DATA_DIR: dir });
-    const odd = 'code,school_guid\n"A,B",guid1\n"Q""R",guid2\nPLAIN,guid3\n';
-    const merged = await request(first.app).post('/api/settings/school-map').auth(...AUTH).attach('schoolMap', Buffer.from(odd), 'm.csv').expect(200);
-    expect(merged.body.summary).toMatchObject({ added: 3, changed: 0 });
-    const count = merged.body.schoolMap.count;
-
-    // The stored map parses back with the same codes (it used to be written
-    // unquoted: `Q"R,guid2` made every later job and upload fail).
-    const second = setup({ DATA_DIR: dir });
-    const info = (await request(second.app).get('/api/settings').auth(...AUTH)).body;
-    expect(info.schoolMap).toMatchObject({ source: 'custom', count });
-    const csv = (await request(second.app).get('/api/settings/school-map.csv').auth(...AUTH)).text;
-    expect(csv).toContain('"A,B",guid1\n');
-    expect(csv).toContain('"Q""R",guid2\n');
-    const job = await request(second.app).post('/api/import?wait=1').auth(...AUTH).attach('file', Buffer.from(HEADER + '\na@x.com,A,B,Estudiante,"Q""R",,\nb@x.com,A,B,Estudiante,PLAIN,,\n'), 'u.csv').expect(200);
-    expect(job.body.counts).toEqual({ 'dry-run': 2 });
-    const replaced = await request(second.app).post('/api/settings/school-map').auth(...AUTH).field('mode', 'replace').attach('schoolMap', Buffer.from('code,school_guid\nONLY,g\n'), 'm.csv').expect(200);
-    expect(replaced.body.summary).toEqual({ count: 1, added: 1, changed: 0, removed: count });
-  });
-
-  it('lets a damaged stored map be replaced or reset, and says so on merge', async () => {
-    const dir = tmpDir();
-    FS.writeFileSync(PATH.join(dir, 'schoolMap.csv'), 'code,school_guid\nQ"R,guid2\n');
+    const damaged = 'code,school_guid\nQ"R,guid2\n24FvM8,OLD-SCHOOL\n';
+    FS.writeFileSync(PATH.join(dir, 'schoolMap.csv'), damaged);
+    FS.writeFileSync(PATH.join(dir, 'settings.json'), JSON.stringify({ overrides: { concurrency: 2 }, schoolMap: { mode: 'merge', updatedBy: 'x' } }));
     const { app } = setup({ DATA_DIR: dir });
-    const job = await request(app).post('/api/import?wait=1').auth(...AUTH).attach('file', Buffer.from(HEADER + '\na@x.com,A,B,Estudiante,24FvM8,,\n'), 'u.csv').expect(500);
-    expect(job.body.error).toMatch(/mapa de colegios configurado/);
-    const merge = await request(app).post('/api/settings/school-map').auth(...AUTH).attach('schoolMap', Buffer.from('code,school_guid\nONLY,g\n'), 'm.csv');
-    expect(merge.status).toBe(500);
-    expect(merge.body.error).toMatch(/Reemplazar el mapa entero/);
-    await request(app).post('/api/settings/school-map').auth(...AUTH).field('mode', 'replace').attach('schoolMap', Buffer.from('code,school_guid\nONLY,g\n'), 'm.csv').expect(200);
-    expect((await request(app).get('/api/settings').auth(...AUTH)).body.schoolMap).toMatchObject({ source: 'custom', count: 1 });
-  });
-
-  it('refuses an unknown mode instead of silently merging', async () => {
-    const { app } = setup();
-    const res = await request(app).post('/api/settings/school-map').auth(...AUTH).field('mode', 'REPLACE').attach('schoolMap', Buffer.from('code,school_guid\nONLY,g\n'), 'm.csv').expect(400);
-    expect(res.body.error).toMatch(/mode/);
-    expect((await request(app).get('/api/settings').auth(...AUTH)).body.schoolMap.source).toBe('bundled');
+    const job = await request(app).post('/api/import?wait=1').auth(...AUTH).attach('file', Buffer.from(HEADER + '\na@x.com,A,B,Estudiante,24FvM8,,\n'), 'u.csv').expect(200);
+    expect(job.body.results[0].detail).toContain('in school(SCHOOL-X)');
+    const info = (await request(app).get('/api/settings').auth(...AUTH)).body;
+    expect(info.settings.concurrency).toBe(2);
+    expect(info.schoolMap).toBeUndefined();
+    // The old file is neither used nor touched.
+    expect(FS.readFileSync(PATH.join(dir, 'schoolMap.csv'), 'utf8')).toBe(damaged);
   });
 });
 
