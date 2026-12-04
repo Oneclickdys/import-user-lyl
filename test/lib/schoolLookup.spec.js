@@ -108,6 +108,11 @@ describe('resolveFromI2c', () => {
     expect(out.stats.cancelled).toBe(true);
   });
 
+  it('verify matches group codes case-insensitively, like i2c', () => {
+    const VERIFY_LIB = require('../../lib/librosylibrosVerify');
+    expect(VERIFY_LIB.findGroupByCode([{ code: '24FvM8', guid: 'g' }], ' 24fvm8 ')).toEqual({ code: '24FvM8', guid: 'g' });
+  });
+
   it('collects the distinct codes of valid rows only', () => {
     const csv = [HEADER, 'a@x.com,A,B,Estudiante,"AAA111, BBB222",L1,pw', 'b@x.com,A,B,Estudiante,AAA111,L2,pw', 'c@x.com,A,B,Conserje,CCC333,L3,pw'].join('\n');
     expect(SCHOOL_LOOKUP.collectGroupCodes({ csvString: csv })).toEqual(['AAA111', 'BBB222']);

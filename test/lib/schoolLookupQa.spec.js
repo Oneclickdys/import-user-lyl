@@ -125,13 +125,33 @@ describe('i2c school lookup against mockI2c', () => {
     expect(writes(mock.calls).every((c) => c.url.startsWith('/front/school-admin/SCHOOL-1/') || c.url.includes('/redeem'))).toBe(true);
   });
 
-  it('a user with several codes takes the first one that resolves; unresolved ones are all explained', async () => {
-    const rows = ['m1@x.com,A,B,Estudiante,"NOPE00, CCC333, AAA111",L1,pw', 'm2@x.com,A,B,Estudiante,"NOPE00, DUP444",L2,pw'];
-    const res = await request(makeApp(baseUrl)).post('/api/import?wait=1').auth(...AUTH).attach('file', csv(rows), 'u.csv').expect(200);
+  // Changed after review: with i2c every code of a row must resolve, to one
+  // school (postBatch links by code without checking the school).
+  it('a user with several codes is imported only if every code resolves to the same school', async () => {
+    const rows = [
+      'm1@x.com,A,B,Estudiante,"NOPE00, CCC333, AAA111",L1,pw',
+      'm2@x.com,A,B,Estudiante,"NOPE00, DUP444",L2,pw',
+      'm3@x.com,A,B,Estudiante,"AAA111, CCC333",L3,pw',
+      'm4@x.com,A,B,Estudiante,"AAA111, BBB222",L4,pw'
+    ];
+    const res = await request(makeApp(baseUrl)).post('/api/import?wait=1').auth(...AUTH).field('live', '1').attach('file', csv(rows), 'u.csv').expect(200);
     const by = byEmail(res);
-    expect(by['m1@x.com'].detail).toContain('SCHOOL-2');
-    expect(by['m2@x.com'].status).toBe('school-not-mapped');
+    expect(by['m1@x.com']).toMatchObject({ status: 'school-not-mapped', detail: 'no-school-for-group(NOPE00: group-code-not-found-in-i2c)' });
     expect(by['m2@x.com'].detail).toBe('no-school-for-group(NOPE00: group-code-not-found-in-i2c; DUP444: group-code-in-several-schools(SCHOOL-1|SCHOOL-2))');
+    expect(by['m3@x.com']).toMatchObject({ status: 'school-not-mapped', detail: 'groups-in-several-schools(AAA111: SCHOOL-1; CCC333: SCHOOL-2)' });
+    expect(by['m4@x.com'].status).toBe('created');
+    expect(writes(mock.calls).filter((c) => c.url.includes('/users') && !c.url.includes('/redeem')).map((c) => c.url)).toEqual(['/front/school-admin/SCHOOL-1/users']);
+  });
+
+  it('the CSV map keeps the original rule: first mapped code wins', async () => {
+    const rows = ['m1@x.com,A,B,Estudiante,"NOPE00, CCC333, AAA111",L1,pw'];
+    const res = await request(makeApp(baseUrl, { SCHOOL_SOURCE: 'map' }))
+      .post('/api/import?wait=1')
+      .auth(...AUTH)
+      .attach('file', csv(rows), 'u.csv')
+      .attach('schoolMap', Buffer.from('code,school_guid\nCCC333,SCHOOL-2\nAAA111,SCHOOL-1\n'), 'map.csv')
+      .expect(200);
+    expect(byEmail(res)['m1@x.com'].detail).toContain('in school(SCHOOL-2)');
   });
 
   it('matches the code case-insensitively (CSV in lower case)', async () => {
@@ -302,11 +322,21 @@ describe('lookup failures stop the job before any write', () => {
     expectFailedCleanly(await runLive((req, res) => res.status(500).json({ error: 'boom' }), {}, 'verify'), /Mapa CSV/);
   });
 
-  // Was a bug: (low) a group whose school_guid is missing/null in the answer is
-  // silently treated as "code not found" instead of a bad payload.
-  it('an exact match without school_guid is reported as a bad answer, not as "not found"', async () => {
+  // Changed after review: a group without school_guid is noted for that code
+  // (not "not found", and without failing the whole job); a valid match next
+  // to it still wins.
+  it('an exact match without school_guid is noted as group-without-school-in-i2c', async () => {
     const res = await runLive((req, res) => res.json(page([{ guid: 'g', code: req.query.code, name: 'n' }])));
-    expect(res.status).toBe(502);
+    expect(res.status).toBe(200);
+    expect(res.body.results.every((r) => r.status === 'school-not-mapped' && r.detail.includes('group-without-school-in-i2c'))).toBe(true);
+    expect(writes(raw.calls)).toEqual([]);
+  });
+
+  it('an orphan match next to a valid one does not block the code', async () => {
+    const res = await runLive((req, res) => res.json(page([{ guid: 'g0', code: req.query.code, name: 'n', school_guid: null }, { guid: 'g1', code: req.query.code, name: 'n', school_guid: 'S1' }])));
+    expect(res.status).toBe(200);
+    expect(res.body.schoolLookup).toMatchObject({ notFound: 0 });
+    expect(res.body.results.some((r) => r.status === 'school-not-mapped')).toBe(false);
   });
 });
 
