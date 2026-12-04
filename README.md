@@ -4,7 +4,7 @@ Servicio HTTP (Node + Express) que importa usuarios de Libros y Libros desde CSV
 
 La lógica de importación es la misma que la del script original: todo va por HTTP contra i2c (sin acceso a base de datos). Por cada fila:
 
-1. Resuelve el colegio a partir del código de grupo (mapa de grupos a colegios).
+1. Resuelve el colegio a partir del código de grupo: con el mapa de grupos a colegios o preguntando a i2c (ver *De dónde sale el colegio*).
 2. Crea el usuario y lo enlaza a sus grupos con `POST /front/school-admin/{schoolGuid}/users` (JWT de admin).
 3. Canjea su licencia personal con `POST /users/{guid}/redeem`.
 
@@ -29,8 +29,17 @@ Abre la URL del servicio y pulsa **Entrar con Google** con tu cuenta de la empre
 - *Usuarios en paralelo* (1 por defecto, igual que el script original; hasta 10).
 - *Tiempo máximo por llamada a i2c*.
 - *Obligar a cambiar la contraseña en el primer acceso* (valor por defecto de la casilla al importar).
+- *De dónde sale el colegio de cada grupo*: el mapa (por defecto) o i2c.
 - *Mapa de grupos a colegios*: descargar el actual, subir uno para añadir o actualizar códigos (por ejemplo, un colegio nuevo) o reemplazarlo entero, y volver al mapa incluido en el código.
 - Datos de conexión de solo lectura (servidor i2c, admin configurado, dominio permitido, si hay guardado en disco).
+
+### De dónde sale el colegio
+
+- **Mapa** (`SCHOOL_SOURCE=map`, por defecto): el CSV `code,school_guid` de Configuración o el incluido en `data/schoolMap.csv`. Un código que no está en el mapa deja la fila como `school-not-mapped`.
+- **i2c** (`SCHOOL_SOURCE=i2c`, o desde Configuración): antes de procesar las filas, el servicio pregunta a i2c el colegio de cada código de grupo distinto del CSV con `GET /schools-groups?code=<código>&search=<código>` (token admin), una vez por código. Solo se aceptan coincidencias exactas del código. Si i2c no conoce el código, o el código está en varios colegios, esas filas salen como `school-not-mapped` con el motivo (`group-code-not-found-in-i2c`, `group-code-in-several-schools(...)`). Los códigos con caracteres raros no se envían (`invalid-group-code`). Si i2c falla al responder, la ejecución se para antes de escribir nada.
+- Un mapa subido en *Opciones avanzadas* para una ejecución concreta gana siempre a la opción configurada.
+
+La opción i2c necesita que el i2c al que apunta `BASE_URL` tenga el arreglo de `GET /schools-groups` en i2c_v2: sin él, esa ruta responde con error y la ejecución se para con un mensaje que lo explica.
 
 Cada cambio guarda quién lo hizo y cuándo. La configuración no se puede cambiar mientras hay una ejecución en curso.
 
@@ -123,6 +132,7 @@ curl -u servicedesk:PASS -F file=@usuarios.csv "https://<servicio>.up.railway.ap
 | `IMPORT_CONCURRENCY`, `HTTP_TIMEOUT_SECONDS`, `CHANGE_PASSWORD` | No | Valores por defecto de la pestaña Configuración (1, 60 y 1). |
 | `MAX_UPLOAD_MB` | No | Tamaño máximo de cada CSV. Por defecto 5. |
 | `SCHOOL_MAP_PATH` | No | Ruta al mapa incluido (por defecto `data/schoolMap.csv`). |
+| `SCHOOL_SOURCE` | No | `map` (por defecto) o `i2c`: de dónde sale el colegio de cada grupo. Se puede cambiar en Configuración. |
 
 El servicio no arranca sin ningún acceso configurado, con `SESSION_SECRET` corto o ausente si hay Google, o con solo una de las dos variables de Google. Si `DATA_DIR` no se puede escribir (volumen sin montar o de solo lectura), arranca igualmente guardando solo en memoria y lo avisa en el log y en la página.
 
@@ -152,6 +162,7 @@ npm run verify -- usuarios.csv [schoolMap.csv]
 - `lib/app.js`: rutas Express, subida de archivos, ejecuciones y configuración.
 - `lib/auth.js`, `lib/googleAuth.js`, `lib/session.js`: login con Google, sesiones firmadas y HTTP Basic.
 - `lib/settings.js`: configuración editable y mapa de colegios, guardados en `DATA_DIR`.
+- `lib/schoolLookup.js`: consulta en i2c del colegio de cada código de grupo.
 - `lib/jobs.js`: cola de ejecuciones, persistida en `DATA_DIR/jobs`.
 - `lib/importRunner.js`, `lib/verifyRunner.js`, `lib/sources.js`: la importación y la verificación (portadas de `import-librosylibros.js` y `verify-librosylibros.js`), sin E/S propia, para uno o varios CSV.
 - `lib/librosylibrosImport.js`, `lib/librosylibrosHttp.js`, `lib/librosylibrosVerify.js`: los módulos de la PR original, con añadidos en el parseo (separadores `;` y tabulador, filas vacías, columnas vacías de sobra).

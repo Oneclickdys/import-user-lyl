@@ -219,9 +219,9 @@ describe('settings validation', () => {
     const dir = tmpDir();
     FS.writeFileSync(PATH.join(dir, 'settings.json'), JSON.stringify({ overrides: { concurrency: 9999, httpTimeoutSeconds: 'abc', defaultChangePassword: 0, baseUrl: 'https://evil.example' }, updatedBy: 'x' }));
     const store = createSettingsStore({ config: loadConfig({ DATA_DIR: dir }) });
-    expect(store.get()).toEqual({ concurrency: 1, httpTimeoutSeconds: 60, defaultChangePassword: 0 });
+    expect(store.get()).toEqual({ concurrency: 1, httpTimeoutSeconds: 60, defaultChangePassword: 0, schoolSource: 'map' });
     FS.writeFileSync(PATH.join(dir, 'settings.json'), '{broken');
-    expect(createSettingsStore({ config: loadConfig({ DATA_DIR: dir }) }).get()).toEqual({ concurrency: 1, httpTimeoutSeconds: 60, defaultChangePassword: 1 });
+    expect(createSettingsStore({ config: loadConfig({ DATA_DIR: dir }) }).get()).toEqual({ concurrency: 1, httpTimeoutSeconds: 60, defaultChangePassword: 1, schoolSource: 'map' });
     FS.writeFileSync(PATH.join(dir, 'settings.json'), '[1,2]');
     expect(createSettingsStore({ config: loadConfig({ DATA_DIR: dir }) }).get().concurrency).toBe(1);
   });

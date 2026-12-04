@@ -258,7 +258,7 @@ describe('settings', () => {
   it('reads, validates, updates and resets settings and applies them to jobs', async () => {
     const { app, axios } = setup({ APP_USERS: 'sd:secret', IMPORT_CONCURRENCY: '2' });
     const s = await request(app).get('/api/settings').auth('sd', 'secret').expect(200);
-    expect(s.body.settings).toEqual({ concurrency: 2, defaultChangePassword: 1, httpTimeoutSeconds: 60 });
+    expect(s.body.settings).toEqual({ concurrency: 2, defaultChangePassword: 1, httpTimeoutSeconds: 60, schoolSource: 'map' });
     expect(s.body.persistent).toBe(false);
     expect(s.body.readonly).toMatchObject({ baseUrl: 'https://i2c.test', google: true, allowedDomains: ['oneclick.es'], adminConfigured: true });
     expect(JSON.stringify(s.body)).not.toContain('jwt');
@@ -270,7 +270,7 @@ describe('settings', () => {
     await request(app).put('/api/settings').auth('sd', 'secret').set('Content-Type', 'application/json').send('{bad').expect(400);
 
     const ok = await request(app).put('/api/settings').auth('sd', 'secret').send({ concurrency: 4, httpTimeoutSeconds: 30, defaultChangePassword: 0 }).expect(200);
-    expect(ok.body.settings).toEqual({ concurrency: 4, defaultChangePassword: 0, httpTimeoutSeconds: 30 });
+    expect(ok.body.settings).toEqual({ concurrency: 4, defaultChangePassword: 0, httpTimeoutSeconds: 30, schoolSource: 'map' });
     expect(ok.body.updatedBy).toBe('sd');
 
     const job = await request(app).post('/api/import?wait=1').auth('sd', 'secret').field('live', '1').attach('file', Buffer.from(HEADER + '\na@x.com,A,B,Estudiante,24FvM8,L1,pw\n'), 'u.csv').expect(200);
@@ -280,7 +280,7 @@ describe('settings', () => {
     expect(batch[3].timeout).toBe(30000);
 
     const reset = await request(app).post('/api/settings/reset').auth('sd', 'secret').expect(200);
-    expect(reset.body.settings).toEqual({ concurrency: 2, defaultChangePassword: 1, httpTimeoutSeconds: 60 });
+    expect(reset.body.settings).toEqual({ concurrency: 2, defaultChangePassword: 1, httpTimeoutSeconds: 60, schoolSource: 'map' });
   });
 
   it('merges, replaces, downloads and resets the school map', async () => {

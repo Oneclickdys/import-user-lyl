@@ -9,6 +9,13 @@
  *   createerr -> per-user error in a 200 response      http500 -> HTTP 500
  *   noguid    -> created without guid                  slow    -> answers after `slowMs`
  *   license EXPIRED -> 400 with an { error, message } object
+ *
+ * GET /schools-groups (school lookup) answers from state.schoolGroups, an
+ * array of { guid, school_guid, school_name, name, code }. state.schoolsGroupsMode:
+ *   'fixed'   (default) exact `code` filter, like i2c_v2 with the fix
+ *   'legacy'  ignores `code`; `search` matches names (LIKE) or the exact code
+ *   'broken'  500, like the current controller without schoolGuid
+ *   'missing' 404, route not deployed
  */
 
 const EXPRESS = require('express');
@@ -18,7 +25,7 @@ function createMockI2c(options) {
   const app = EXPRESS();
   app.use(EXPRESS.json());
 
-  const state = { users: {}, groups: {}, licenses: {}, loginFails: false, down: false };
+  const state = { users: {}, groups: {}, licenses: {}, loginFails: false, down: false, schoolGroups: [], schoolsGroupsMode: 'fixed' };
   const calls = [];
   const guidOf = (email) => 'u-' + Buffer.from(String(email).toLowerCase()).toString('hex').slice(0, 16);
 
@@ -103,6 +110,30 @@ function createMockI2c(options) {
   app.get('/front/school-admin/:school/:resource(students|teachers)/:guid/groups', (req, res) => {
     const user = Object.values(state.users).find((candidate) => candidate.guid === req.params.guid && candidate.school === req.params.school);
     res.json({ data: user ? user.groups.map((code) => ({ group_guid: 'g-' + code, group_name: code })) : [] });
+  });
+
+  app.get('/schools-groups', (req, res) => {
+    if (!req.headers.authorization) {
+      return res.status(401).json({ error: 'UNAUTHORIZED' });
+    }
+    if (state.schoolsGroupsMode === 'broken') {
+      return res.status(500).json({ error: "Cannot read properties of undefined (reading 'value')" });
+    }
+    if (state.schoolsGroupsMode === 'missing') {
+      return res.status(404).send('Cannot GET /schools-groups');
+    }
+    const code = String(req.query.code || '');
+    const search = String(req.query.search || '');
+    let list = state.schoolGroups;
+    if (state.schoolsGroupsMode === 'fixed' && code) {
+      list = list.filter((g) => g.code.toLowerCase() === code.trim().toLowerCase());
+    } else if (search) {
+      list = list.filter((g) => g.name.toLowerCase().includes(search.toLowerCase()) || g.guid === search || g.code.toLowerCase() === search.trim().toLowerCase());
+    }
+    const offset = parseInt(req.query.offset, 10) || 0;
+    const pageSize = parseInt(req.query.pageSize, 10) || 0;
+    const page = pageSize > 0 ? list.slice(offset, offset + pageSize) : list.slice(offset);
+    res.json({ data: { length: list.length, left: list.length - offset - page.length, pageSize, offset, schoolGroups: page } });
   });
 
   app.get('/licenses/personals', (req, res) => {
