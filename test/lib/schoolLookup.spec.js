@@ -165,7 +165,7 @@ describe('service against a fake i2c: schools from GET /schools-groups', () => {
     // AAA111 appears twice in the CSV but is asked once.
     expect(schoolsGroupsCalls().map((c) => new URL('http://x' + c.url).searchParams.get('code')).sort()).toEqual(['AAA111', 'BBB222', 'CCC333', 'DUP444', 'NOPE00']);
     expect(res.body.schoolSource).toBeUndefined();
-    expect(res.body.schoolLookup).toEqual({ codes: 5, found: 3, notFound: 1, ambiguous: 1, invalid: 0, tooMany: 0, cancelled: false });
+    expect(res.body.schoolLookup).toEqual({ codes: 5, found: 3, notFound: 1, noSchool: 0, ambiguous: 1, invalid: 0, tooMany: 0, cancelled: false });
     expect(res.body.schoolLookup).toMatchObject({ codes: 5, found: 3, notFound: 1, ambiguous: 1 });
   });
 

@@ -68,7 +68,7 @@ describe('service end to end against a fake i2c', () => {
     // One login, then one GET /schools-groups per distinct code of the valid rows.
     expect(mock.calls.map((call) => `${call.method} ${call.url.split('?')[0]}`)).toEqual(['POST /login'].concat(Array(4).fill('GET /schools-groups')));
     expect(mock.calls.filter(isLookup).map((call) => new URL('http://x' + call.url).searchParams.get('code'))).toEqual(['G1', 'G2', 'ZZ', 'H1']);
-    expect(res.body.schoolLookup).toEqual({ codes: 4, found: 3, notFound: 1, ambiguous: 0, invalid: 0, tooMany: 0, cancelled: false });
+    expect(res.body.schoolLookup).toEqual({ codes: 4, found: 3, notFound: 1, noSchool: 0, ambiguous: 0, invalid: 0, tooMany: 0, cancelled: false });
     expect(res.body.totalRows).toBe(10);
     expect(res.body.progress).toEqual({ processed: 9, total: 9 });
     expect(res.body.counts).toEqual({ 'dry-run': 6, 'skipped-duplicate': 1, 'skipped-unknown-role': 1, 'school-not-mapped': 1, 'skipped-invalid': 1 });

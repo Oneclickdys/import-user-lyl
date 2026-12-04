@@ -2,11 +2,10 @@
 
 Servicio HTTP (Node + Express) que importa usuarios de Libros y Libros desde CSV a i2c. Parte del script de la PR [i2c_v2#657](https://github.com/Oneclickdys/i2c_v2/pull/657) (TAN-8589), convertido en una página de administración para que el equipo de service desk lance las importaciones desde Railway sin tocar la terminal. Se entra con Google, solo con cuentas del dominio de la empresa.
 
-La lógica de importación es la misma que la del script original: todo va por HTTP contra i2c (sin acceso a base de datos). Por cada fila:
+La lógica de importación es la misma que la del script original: todo va por HTTP contra i2c (sin acceso a base de datos). Antes de tocar ninguna fila, pregunta a i2c el colegio de cada código de grupo del CSV (ver *De dónde sale el colegio*). Después, por cada fila:
 
-1. Pregunta a i2c el colegio de cada código de grupo del CSV (ver *De dónde sale el colegio*).
-2. Crea el usuario y lo enlaza a sus grupos con `POST /front/school-admin/{schoolGuid}/users` (JWT de admin).
-3. Canjea su licencia personal con `POST /users/{guid}/redeem`.
+1. Crea el usuario y lo enlaza a sus grupos con `POST /front/school-admin/{schoolGuid}/users` (JWT de admin).
+2. Canjea su licencia personal con `POST /users/{guid}/redeem`.
 
 Los duplicados por correo se saltan (se importa la primera aparición), los errores se registran por fila y la ejecución sigue. Relanzar el mismo CSV no duplica usuarios: los que ya existen se reprocesan (se envía `update: 1`, como en el script original) y el canje de licencia está protegido en el servidor. Ojo: al reprocesarlos se vuelven a enviar la contraseña y el `change_password` del CSV, así que no conviene relanzar un CSV antiguo sobre usuarios que ya han cambiado su contraseña.
 
@@ -31,13 +30,14 @@ Abre la URL del servicio y pulsa **Entrar con Google** con tu cuenta de la empre
 - *Obligar a cambiar la contraseña en el primer acceso* (valor por defecto de la casilla al importar).
 - Datos de conexión de solo lectura (servidor i2c, admin configurado, dominio permitido, si hay guardado en disco).
 
+Cada cambio guarda quién lo hizo y cuándo. La configuración no se puede cambiar mientras hay una ejecución en curso.
+
 ### De dónde sale el colegio
 
 No hay mapa de grupos a colegios: el colegio sale siempre de i2c. Antes de procesar las filas, el servicio pregunta a i2c el colegio de cada código de grupo distinto del CSV con `GET /schools-groups?code=<código>&search=<código>` (token admin), una vez por código. Solo se aceptan coincidencias exactas del código. Si i2c no conoce el código, o el código está en varios colegios, esas filas salen como `school-not-mapped` con el motivo (`group-code-not-found-in-i2c`, `group-code-in-several-schools(...)`; con un i2c sin el filtro `code`, un código cuyo texto aparece en más de 2.000 nombres de grupo sale como `too-many-results-in-i2c`). Si una fila tiene varios códigos, todos tienen que estar en i2c y en el mismo colegio; si no, la fila no se importa (`groups-in-several-schools(...)`), porque i2c enlaza los grupos por código sin mirar el colegio. Los códigos con caracteres raros no se envían (`invalid-group-code`). Si i2c falla al responder, la ejecución se para antes de escribir nada. La simulación y la verificación también hacen esta consulta (solo lectura).
 
 Necesita que el i2c al que apunta `BASE_URL` tenga el arreglo de `GET /schools-groups` de i2c_v2 (PR 964) y que el admin configurado sea admin editorial: sin el arreglo, esa ruta responde con error y la ejecución se para con un mensaje que lo explica.
 
-Cada cambio guarda quién lo hizo y cuándo. La configuración no se puede cambiar mientras hay una ejecución en curso.
 
 ### Formato del CSV
 

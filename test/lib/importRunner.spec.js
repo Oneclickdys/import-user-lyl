@@ -54,7 +54,7 @@ describe('importRunner.runImport', () => {
     expect(progress[progress.length - 1]).toEqual({ processed: 5, total: 5 });
     // The school of each code of the valid rows was asked to i2c, once.
     expect(client.lookups).toEqual(['G1', 'G2', 'ZZ']);
-    expect(out.schoolLookup).toEqual({ codes: 3, found: 2, notFound: 1, ambiguous: 0, invalid: 0, tooMany: 0, cancelled: false });
+    expect(out.schoolLookup).toEqual({ codes: 3, found: 2, notFound: 1, noSchool: 0, ambiguous: 0, invalid: 0, tooMany: 0, cancelled: false });
     expect(out.results.find((r) => r.email === 'd@x.com').detail).toBe('no-school-for-group(ZZ: group-code-not-found-in-i2c)');
   });
 

@@ -47,6 +47,11 @@ async function main(type, argv) {
   const config = loadConfig();
   const csvPath = positional[0];
 
+  if (positional.length > 1) {
+    out(`The school map argument (${positional.slice(1).join(' ')}) is no longer used: the school of each group is asked to i2c (GET /schools-groups). Run it again with only the users CSV.`);
+    process.exit(1);
+  }
+
   if (!csvPath) {
     out(`Usage: (ADMIN_TOKEN=<jwt> | ADMIN_EMAIL=<email> ADMIN_PASSWORD=<pwd>) [BASE_URL=...] [CHANGE_PASSWORD=0] npm run ${type} -- <csvPath>${type === 'import' ? ' [--live]' : ''}`);
     process.exit(1);

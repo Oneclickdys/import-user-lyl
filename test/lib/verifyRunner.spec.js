@@ -96,7 +96,7 @@ describe('verifyRunner.runVerify', () => {
     expect(client.lookups).toEqual(['G1', 'G2', 'GONE', 'ZZ']);
     expect(progress.slice(0, 4)).toEqual([1, 2, 3, 4].map((processed) => ({ phase: 'school-lookup', processed, total: 4 })));
     expect(progress[4]).toEqual({ processed: 0, total: 8 });
-    expect(out.schoolLookup).toEqual({ codes: 4, found: 3, notFound: 1, ambiguous: 0, invalid: 0, tooMany: 0, cancelled: false });
+    expect(out.schoolLookup).toEqual({ codes: 4, found: 3, notFound: 1, noSchool: 0, ambiguous: 0, invalid: 0, tooMany: 0, cancelled: false });
     // Students vs teachers resource is picked from the role guid.
     expect(client.calls).toContainEqual(['findSchoolUser', 'S1', 'R01', 'a@x.com']);
     expect(client.calls).toContainEqual(['findSchoolUser', 'S1', 'R02', 't@x.com']);

@@ -301,7 +301,7 @@
     $('jobTitle').textContent = (MODE_LABELS[job.mode] || job.mode) + ' · ' + (job.fileName || '');
     var p = job.progress || { processed: 0, total: 0 };
     var lk = job.schoolLookup;
-    var where = lk ? ' · ' + lk.found + ' de ' + lk.codes + ' grupos encontrados en i2c' : '';
+    var where = lk ? (lk.cancelled ? ' · búsqueda en i2c cancelada' : ' · ' + lk.found + ' de ' + lk.codes + ' grupos encontrados en i2c') : '';
     var step = p.phase === 'school-lookup' ? p.processed + ' / ' + p.total + ' grupos buscados en i2c' : p.processed + ' / ' + p.total + ' usuarios';
     $('jobStatus').textContent = (STATUS_LABELS[job.status] || job.status) + ' · ' + step + where + ' · lanzada por ' + job.user + ' el ' + fmtDate(job.createdAt);
     $('jobProgress').max = Math.max(1, p.total);
