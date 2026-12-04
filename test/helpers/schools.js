@@ -16,17 +16,20 @@ function schoolGroupsFrom(schools) {
 }
 
 /**
- * Add findSchoolGroupsByCode to a fake client (unless it already has one).
+ * Add findSchoolGroupsByCodes to a fake client (unless it already has one).
  * @param {Object} client fake client
  * @param {Object<string, string>} schools group code -> school guid
- * @return {Object} the same client, which records the asked codes in `lookups`
+ * @return {Object} the same client, which records the asked codes in
+ *   `lookups` (flat, in order) and each request's codes in `lookupRequests`
  */
 function withSchools(client, schools) {
   client.lookups = client.lookups || [];
-  if (!client.findSchoolGroupsByCode) {
-    client.findSchoolGroupsByCode = async (code) => {
-      client.lookups.push(code);
-      return Object.prototype.hasOwnProperty.call(schools, code) ? [{ code, school_guid: schools[code] }] : [];
+  client.lookupRequests = client.lookupRequests || [];
+  if (!client.findSchoolGroupsByCodes) {
+    client.findSchoolGroupsByCodes = async (codes) => {
+      client.lookupRequests.push(codes.slice());
+      codes.forEach((code) => client.lookups.push(code));
+      return codes.filter((code) => Object.prototype.hasOwnProperty.call(schools, code)).map((code) => ({ code, school_guid: schools[code] }));
     };
   }
   return client;
@@ -37,15 +40,18 @@ function withSchools(client, schools) {
  * other url.
  * @param {Object<string, string>} schools group code -> school guid
  * @param {string} url requested url
- * @param {Object} [config] axios config (params.code)
+ * @param {Object} [config] axios config (params.code, one code or several separated by commas)
  * @return {Object|null} axios-like response
  */
 function schoolsGroupsResponse(schools, url, config) {
   if (!String(url).endsWith('/schools-groups')) {
     return null;
   }
-  const code = String((config && config.params && config.params.code) || '');
-  const list = schoolGroupsFrom(schools).filter((group) => group.code === code);
+  const codes = String((config && config.params && config.params.code) || '')
+    .split(',')
+    .map((code) => code.trim())
+    .filter(Boolean);
+  const list = schoolGroupsFrom(schools).filter((group) => codes.includes(group.code));
   return { data: { data: { length: list.length, left: 0, schoolGroups: list } } };
 }
 

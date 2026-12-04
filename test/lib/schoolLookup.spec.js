@@ -20,11 +20,11 @@ const GROUPS = [
   // Same code in two schools: must not be guessed.
   { guid: 'g4', school_guid: 'SCHOOL-1', school_name: 'Colegio Uno', name: 'Dup 1', code: 'DUP444' },
   { guid: 'g5', school_guid: 'SCHOOL-2', school_name: 'Colegio Dos', name: 'Dup 2', code: 'DUP444' },
-  // A group whose NAME contains another group's code (legacy `search` LIKE noise).
+  // A group nobody asks for (its NAME contains another group's code): must be ignored.
   { guid: 'g6', school_guid: 'SCHOOL-3', school_name: 'Colegio Tres', name: 'Grupo AAA111 bis', code: 'ZZZ999' }
 ];
 
-describe('client.findSchoolGroupsByCode', () => {
+describe('client.findSchoolGroupsByCodes', () => {
   function stubAxios(pages) {
     const calls = [];
     return {
@@ -37,14 +37,15 @@ describe('client.findSchoolGroupsByCode', () => {
     };
   }
 
-  it('sends code and search with the admin token and keeps only exact (case-insensitive) code matches', async () => {
-    const axios = stubAxios([{ left: 0, schoolGroups: [{ code: 'aaa111', school_guid: 'S1' }, { code: 'ZZZ999', name: 'AAA111 bis', school_guid: 'S3' }] }]);
+  it('sends the codes as one comma-separated `code` (no `search`) with the admin token and keeps only the requested codes (case-insensitive)', async () => {
+    const axios = stubAxios([{ left: 0, schoolGroups: [{ code: 'aaa111', school_guid: 'S1' }, { code: 'ZZZ999', name: 'AAA111 bis', school_guid: 'S3' }, { code: 'BBB222', school_guid: 'S2' }] }]);
     const client = HTTP_LIB.createClient({ axios, baseUrl: 'https://i2c.test/', adminToken: 'jwt' });
-    const groups = await client.findSchoolGroupsByCode('AAA111');
-    expect(groups).toEqual([{ code: 'aaa111', school_guid: 'S1' }]);
+    const groups = await client.findSchoolGroupsByCodes(['AAA111', 'BBB222']);
+    expect(groups).toEqual([{ code: 'aaa111', school_guid: 'S1' }, { code: 'BBB222', school_guid: 'S2' }]);
+    expect(axios.calls).toHaveLength(1);
     expect(axios.calls[0].url).toBe('https://i2c.test/schools-groups');
     expect(axios.calls[0].config.headers).toEqual({ Authorization: 'jwt' });
-    expect(axios.calls[0].config.params).toMatchObject({ code: 'AAA111', search: 'AAA111', offset: '0' });
+    expect(axios.calls[0].config.params).toEqual({ code: 'AAA111,BBB222', pageSize: '500', offset: '0' });
   });
 
   it('pages while i2c reports groups left', async () => {
@@ -53,7 +54,7 @@ describe('client.findSchoolGroupsByCode', () => {
       { left: 0, schoolGroups: [{ code: 'X1', school_guid: 'S2' }] }
     ]);
     const client = HTTP_LIB.createClient({ axios, adminToken: 'jwt' });
-    const groups = await client.findSchoolGroupsByCode('X1', { pageSize: 2 });
+    const groups = await client.findSchoolGroupsByCodes(['X1'], { pageSize: 2 });
     expect(groups.map((g) => g.school_guid)).toEqual(['S1', 'S2']);
     expect(axios.calls[1].config.params.offset).toBe('2');
   });
@@ -61,7 +62,7 @@ describe('client.findSchoolGroupsByCode', () => {
   it('fails on an unexpected payload instead of reporting "not found"', async () => {
     const axios = stubAxios([{ rows: [] }]);
     const client = HTTP_LIB.createClient({ axios, adminToken: 'jwt' });
-    await expect(client.findSchoolGroupsByCode('X1')).rejects.toThrow(/sin schoolGroups/);
+    await expect(client.findSchoolGroupsByCodes(['X1'])).rejects.toThrow(/sin schoolGroups/);
   });
 });
 
@@ -70,14 +71,16 @@ describe('resolveFromI2c', () => {
     const asked = [];
     return {
       asked,
-      findSchoolGroupsByCode: async (code) => {
-        asked.push(code);
-        if (code === failOn) {
+      requests: [],
+      findSchoolGroupsByCodes: async function (codes) {
+        this.requests.push(codes.slice());
+        codes.forEach((code) => asked.push(code));
+        if (codes.includes(failOn)) {
           const err = new Error('Request failed with status code 500');
           err.response = { status: 500, data: { error: 'boom' } };
           throw err;
         }
-        return table.filter((g) => g.code === code);
+        return table.filter((g) => codes.includes(g.code));
       }
     };
   }
@@ -91,20 +94,21 @@ describe('resolveFromI2c', () => {
       NOPE00: 'group-code-not-found-in-i2c',
       "x' OR '1'='1": 'invalid-group-code'
     });
-    expect(out.stats).toMatchObject({ codes: 5, found: 2, notFound: 1, ambiguous: 1, invalid: 1 });
-    // The invalid code never reaches i2c.
-    expect(client.asked).not.toContain("x' OR '1'='1");
+    expect(out.stats).toMatchObject({ codes: 5, requests: 1, found: 2, notFound: 1, ambiguous: 1, invalid: 1 });
+    // The invalid code never reaches i2c; the other four go in one request.
+    expect(client.requests).toEqual([['AAA111', 'CCC333', 'DUP444', 'NOPE00']]);
   });
 
   it('fails the whole lookup when i2c errors, with a hint about the fix', async () => {
     const client = fakeClient(GROUPS, 'CCC333');
-    await expect(SCHOOL_LOOKUP.resolveFromI2c({ client, codes: ['AAA111', 'CCC333'] })).rejects.toThrow(/CCC333.*GET \/schools-groups.*i2c_v2 PR 964.*No se ha procesado ninguna fila/);
+    await expect(SCHOOL_LOOKUP.resolveFromI2c({ client, codes: ['AAA111', 'CCC333'] })).rejects.toThrow(/de los grupos AAA111, CCC333 \(GET \/schools-groups\).*i2c_v2 PR 964.*No se ha procesado ninguna fila/);
+    await expect(SCHOOL_LOOKUP.resolveFromI2c({ client, codes: ['AAA111', 'CCC333'], batchSize: 1 })).rejects.toThrow(/del grupo CCC333 \(GET \/schools-groups\)/);
   });
 
   it('stops asking once cancelled', async () => {
     const client = fakeClient(GROUPS);
     let n = 0;
-    const out = await SCHOOL_LOOKUP.resolveFromI2c({ client, codes: ['AAA111', 'BBB222', 'CCC333'], isCancelled: () => n++ > 0 });
+    const out = await SCHOOL_LOOKUP.resolveFromI2c({ client, codes: ['AAA111', 'BBB222', 'CCC333'], batchSize: 1, isCancelled: () => n++ > 0 });
     expect(client.asked).toEqual(['AAA111']);
     expect(out.stats.cancelled).toBe(true);
   });
@@ -162,20 +166,23 @@ describe('service against a fake i2c: schools from GET /schools-groups', () => {
     expect(by['nope@x.com'].detail).toContain('NOPE00: group-code-not-found-in-i2c');
     expect(mock.state.users['SCHOOL-1|ana@x.com']).toBeTruthy();
     expect(mock.state.users['SCHOOL-2|cai@x.com']).toBeTruthy();
-    // AAA111 appears twice in the CSV but is asked once.
-    expect(schoolsGroupsCalls().map((c) => new URL('http://x' + c.url).searchParams.get('code')).sort()).toEqual(['AAA111', 'BBB222', 'CCC333', 'DUP444', 'NOPE00']);
+    // One request for every code; AAA111 appears twice in the CSV but is asked once.
+    expect(schoolsGroupsCalls().map((c) => new URL('http://x' + c.url).searchParams.get('code'))).toEqual(['AAA111,BBB222,CCC333,DUP444,NOPE00']);
     expect(res.body.schoolSource).toBeUndefined();
-    expect(res.body.schoolLookup).toEqual({ codes: 5, found: 3, notFound: 1, noSchool: 0, ambiguous: 1, invalid: 0, tooMany: 0, cancelled: false });
+    expect(res.body.schoolLookup).toEqual({ codes: 5, requests: 1, found: 3, notFound: 1, noSchool: 0, ambiguous: 1, invalid: 0, tooMany: 0, cancelled: false });
     expect(res.body.schoolLookup).toMatchObject({ codes: 5, found: 3, notFound: 1, ambiguous: 1 });
   });
 
-  it('gives the same answer against an i2c that only has `search` (name LIKE noise)', async () => {
+  it('gives the same answer against an i2c that ignores `code` and returns every group (the client keeps only the requested codes)', async () => {
     mock.state.schoolsGroupsMode = 'legacy';
     const app = makeApp();
     const res = await request(app).post('/api/import?wait=1').auth(...AUTH).attach('file', Buffer.from(USERS), 'u.csv').expect(200);
     const by = Object.fromEntries(res.body.results.map((r) => [r.email, r]));
     expect(by['ana@x.com'].detail).toContain('in school(SCHOOL-1)');
     expect(by['cai@x.com'].detail).toContain('in school(SCHOOL-2)');
+    expect(by['dup@x.com'].detail).toContain('DUP444: group-code-in-several-schools');
+    expect(by['nope@x.com'].detail).toContain('NOPE00: group-code-not-found-in-i2c');
+    expect(res.body.schoolLookup).toMatchObject({ requests: 1, found: 3, notFound: 1, ambiguous: 1 });
   });
 
   it.each([

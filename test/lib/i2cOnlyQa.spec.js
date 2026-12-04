@@ -101,10 +101,11 @@ describe('service without school map (mockI2c)', () => {
     const firstWrite = mock.calls.findIndex((c) => c.method === 'POST' && c.url !== '/login');
     const lastLookup = mock.calls.map((c) => c.url.startsWith('/schools-groups')).lastIndexOf(true);
     expect(lastLookup).toBeLessThan(firstWrite);
-    lookups(mock.calls).forEach((c) => {
-      const q = new URL('http://x' + c.url).searchParams;
-      expect([q.get('search'), q.get('pageSize'), q.get('offset'), c.authorization]).toEqual([q.get('code'), '100', '0', 'JWT-ADMIN']);
-    });
+    // One request for the 7 valid codes (the 2 invalid ones are never sent), without `search`.
+    expect(lookups(mock.calls)).toHaveLength(1);
+    const q = new URL('http://x' + lookups(mock.calls)[0].url).searchParams;
+    expect([q.get('code'), q.get('search'), q.get('pageSize'), q.get('offset'), lookups(mock.calls)[0].authorization]).toEqual(['AAA111,BBB222,CCC333,NOPE00,DUP444,constructor,__proto__', null, '500', '0', 'JWT-ADMIN']);
+    expect(res.body.schoolLookup.requests).toBe(1);
 
     mock.calls.length = 0;
     const verify = await request(app).post('/api/verify?wait=1').auth(...AUTH).attach('file', csv(MIXED), 'u.csv').expect(200);
@@ -198,7 +199,7 @@ describe('lookup answers that must fail the whole job', () => {
         for (const [path, live] of [['/api/import?wait=1', '1'], ['/api/import?wait=1', '0'], ['/api/verify?wait=1', '0']]) {
           const res = await request(makeApp(baseUrl)).post(path).auth(...AUTH).field('live', live).attach('file', csv(['a@x.com,A,B,Estudiante,AAA111,L1,pw', 'b@x.com,A,B,Estudiante,BBB222,L2,pw']), 'u.csv').expect(502);
           expect(res.body.status).toBe('failed');
-          expect(res.body.error).toMatch(/No se pudo consultar en i2c el colegio del grupo AAA111 .*No se ha procesado ninguna fila\.$/);
+          expect(res.body.error).toMatch(/No se pudo consultar en i2c el colegio de los grupos AAA111, BBB222 .*No se ha procesado ninguna fila\.$/);
           expect(res.body.links.report).toBeNull();
         }
         expect(i2c.calls.filter((c) => c.method !== 'GET' && c.url !== '/login')).toEqual([]);
@@ -232,16 +233,20 @@ describe('open issues', () => {
     const progress = [];
     const asked = [];
     const client = {
-      findSchoolGroupsByCode: async (code) => {
-        asked.push(code);
-        const err = new Error('boom');
-        err.response = { status: 500, data: { message: 'boom' } };
-        throw err;
+      findSchoolGroupsByCodes: async (codes) => {
+        asked.push(codes);
+        if (asked.length === 2) {
+          const err = new Error('boom');
+          err.response = { status: 500, data: { message: 'boom' } };
+          throw err;
+        }
+        return [];
       }
     };
-    await expect(SCHOOL_LOOKUP.resolveFromI2c({ client, codes: ['A1', 'B2', 'C3', 'D4', 'E5'], onProgress: (p) => progress.push(p.processed) })).rejects.toThrow(/No se pudo consultar/);
-    expect(asked).toEqual(['A1']);
-    expect(Math.max(...progress)).toBeLessThanOrEqual(asked.length);
+    // Batches of 2: the second request fails, the third is never sent.
+    await expect(SCHOOL_LOOKUP.resolveFromI2c({ client, codes: ['A1', 'B2', 'C3', 'D4', 'E5'], batchSize: 2, onProgress: (p) => progress.push(p.processed) })).rejects.toThrow(/No se pudo consultar en i2c el colegio de los grupos C3, D4 /);
+    expect(asked).toEqual([['A1', 'B2'], ['C3', 'D4']]);
+    expect(progress).toEqual([0, 2]);
   });
 
   // Was a bug: (low) same cause on cancel: the job view of a run cancelled during
@@ -251,13 +256,13 @@ describe('open issues', () => {
     const progress = [];
     let cancelled = false;
     const client = {
-      findSchoolGroupsByCode: async (code) => {
+      findSchoolGroupsByCodes: async (codes) => {
         cancelled = true;
-        return [{ code, school_guid: 'S1' }];
+        return codes.map((code) => ({ code, school_guid: 'S1' }));
       }
     };
-    const out = await SCHOOL_LOOKUP.resolveFromI2c({ client, codes: ['A1', 'B2', 'C3'], isCancelled: () => cancelled, onProgress: (p) => progress.push(p.processed) });
-    expect(out.stats).toMatchObject({ found: 1, cancelled: true });
+    const out = await SCHOOL_LOOKUP.resolveFromI2c({ client, codes: ['A1', 'B2', 'C3'], batchSize: 1, isCancelled: () => cancelled, onProgress: (p) => progress.push(p.processed) });
+    expect(out.stats).toMatchObject({ requests: 1, found: 1, cancelled: true });
     expect(Math.max(...progress)).toBe(1);
   });
 

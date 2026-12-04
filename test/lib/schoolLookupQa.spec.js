@@ -41,6 +41,8 @@ function makeApp(baseUrl, env) {
 }
 
 const codeOf = (call) => new URL('http://x' + call.url).searchParams.get('code');
+// Codes of a GET /schools-groups request (`code=A,B,C`).
+const codesOf = (req) => String(req.query.code || '').split(',').filter(Boolean);
 const lookups = (calls) => calls.filter((c) => c.url.startsWith('/schools-groups'));
 const writes = (calls) => calls.filter((c) => c.method !== 'GET' && c.url !== '/login');
 const byEmail = (res) => Object.fromEntries(res.body.results.map((r) => [r.email, r]));
@@ -83,7 +85,7 @@ function createRawI2c(handler) {
   };
 }
 
-const page = (groups) => ({ data: { length: groups.length, left: 0, pageSize: 100, offset: 0, schoolGroups: groups } });
+const page = (groups) => ({ data: { length: groups.length, left: 0, pageSize: 500, offset: 0, schoolGroups: groups } });
 
 describe('i2c school lookup against mockI2c', () => {
   let mock;
@@ -96,18 +98,18 @@ describe('i2c school lookup against mockI2c', () => {
   });
   afterEach(() => mock.stop());
 
-  it('asks once per distinct code across all the files of a job, valid rows only', async () => {
+  it('asks once, in one request, for the distinct codes of all the files of a job, valid rows only', async () => {
     const a = csv(['a1@x.com,A,B,Estudiante,AAA111,L1,pw', 'a2@x.com,A,B,Estudiante,"AAA111, BBB222",L2,pw', 'bad@x.com,A,B,Conserje,ZZZ000,L3,pw']);
     const b = csv(['b1@x.com,A,B,Estudiante,BBB222,L4,pw', 'b2@x.com,A,B,Profesor,CCC333,L5,pw', ',A,B,Estudiante,YYY000,L6,pw']);
     const res = await request(makeApp(baseUrl)).post('/api/import?wait=1').auth(...AUTH).attach('file', a, 'a.csv').attach('file', b, 'b.csv').expect(200);
-    expect(lookups(mock.calls).map(codeOf).sort()).toEqual(['AAA111', 'BBB222', 'CCC333']);
-    expect(res.body.schoolLookup).toMatchObject({ codes: 3, found: 3, notFound: 0, ambiguous: 0, invalid: 0, cancelled: false });
+    expect(lookups(mock.calls).map(codeOf)).toEqual(['AAA111,BBB222,CCC333']);
+    expect(res.body.schoolLookup).toMatchObject({ codes: 3, requests: 1, found: 3, notFound: 0, ambiguous: 0, invalid: 0, cancelled: false });
     expect(res.body.results.find((r) => r.email === 'b2@x.com')).toMatchObject({ file: 'b.csv' });
     // Raw Authorization header (no Bearer) and the documented query.
     const first = lookups(mock.calls)[0];
     expect(first.authorization).toBe('JWT-ADMIN');
     const q = new URL('http://x' + first.url).searchParams;
-    expect([q.get('search'), q.get('pageSize'), q.get('offset')]).toEqual([q.get('code'), '100', '0']);
+    expect([q.get('search'), q.get('pageSize'), q.get('offset')]).toEqual([null, '500', '0']);
   });
 
   it('never sends codes outside the allowed pattern and notes them invalid-group-code', async () => {
@@ -167,26 +169,27 @@ describe('i2c school lookup against mockI2c', () => {
     expect(mock.calls.filter((c) => c.method === 'GET' && !c.url.startsWith('/schools-groups'))).toEqual([]);
   });
 
-  it('pages a legacy `search` answer until the exact code shows up', async () => {
+  it('pages an answer with groups nobody asked for (i2c ignoring `code`) until the requested code shows up', async () => {
     mock.state.schoolsGroupsMode = 'legacy';
     const noise = [];
-    for (let i = 0; i < 250; i++) {
+    for (let i = 0; i < 1250; i++) {
       noise.push({ guid: 'n' + i, school_guid: 'SCHOOL-N', school_name: 'Ruido', name: 'Clase AAA111 ' + i, code: 'N' + i });
     }
     mock.state.schoolGroups = noise.concat(GROUPS);
     const res = await request(makeApp(baseUrl)).post('/api/import?wait=1').auth(...AUTH).attach('file', csv(['a@x.com,A,B,Estudiante,AAA111,L1,pw']), 'u.csv').expect(200);
     expect(byEmail(res)['a@x.com'].detail).toContain('SCHOOL-1');
-    expect(lookups(mock.calls).map((c) => new URL('http://x' + c.url).searchParams.get('offset'))).toEqual(['0', '100', '200']);
+    expect(lookups(mock.calls).map((c) => new URL('http://x' + c.url).searchParams.get('offset'))).toEqual(['0', '500', '1000']);
+    expect(res.body.schoolLookup).toMatchObject({ codes: 1, requests: 1, found: 1 });
   });
 
-  // Was a bug: (medium) against an i2c that only has `search` (name LIKE), a short or
-  // common code ("1A", "ESO") matches more than maxPages*pageSize = 2000 group
-  // names; findSchoolGroupsByCode gives up with "demasiados resultados" and the
-  // WHOLE job fails, even though the exact code exists once.
-  it('a short code with >2000 legacy name matches only leaves that code unresolved', async () => {
+  // Was a bug: (medium) when i2c answers more than maxPages*pageSize groups
+  // (now 20 * 500 = 10,000, only possible if it ignores `code`),
+  // findSchoolGroupsByCodes gives up with "demasiados resultados" and the
+  // WHOLE job failed. Now the codes of that request are left unresolved.
+  it('more than 10,000 groups for a request only leaves its codes unresolved', async () => {
     mock.state.schoolsGroupsMode = 'legacy';
     const noise = [];
-    for (let i = 0; i < 2100; i++) {
+    for (let i = 0; i < 10100; i++) {
       noise.push({ guid: 'n' + i, school_guid: 'SCHOOL-N', school_name: 'Ruido', name: '1A grupo ' + i, code: 'N' + i });
     }
     mock.state.schoolGroups = noise.concat([{ guid: 'gx', school_guid: 'SCHOOL-1', school_name: 'Colegio Uno', name: 'Primero', code: '1A' }]);
@@ -195,7 +198,8 @@ describe('i2c school lookup against mockI2c', () => {
     expect(res.status).toBe(200);
     expect(res.body.results[0]).toMatchObject({ status: 'school-not-mapped' });
     expect(res.body.results[0].detail).toContain('1A: too-many-results-in-i2c');
-    expect(res.body.schoolLookup).toMatchObject({ tooMany: 1 });
+    expect(res.body.schoolLookup).toMatchObject({ requests: 1, tooMany: 1 });
+    expect(lookups(mock.calls)).toHaveLength(20);
   }, 30000);
 
   it('exposes schoolLookup (and no schoolSource) in the job list', async () => {
@@ -213,7 +217,7 @@ describe('i2c school lookup against mockI2c', () => {
   // which drops the "__proto__" key: the row ends school-not-mapped while
   // schoolLookup says found=1.
   it('a group whose code is __proto__ resolves like any other', async () => {
-    const out = await SCHOOL_LOOKUP.resolveFromI2c({ client: { findSchoolGroupsByCode: async () => [{ school_guid: 'SCHOOL-1' }] }, codes: ['__proto__'] });
+    const out = await SCHOOL_LOOKUP.resolveFromI2c({ client: { findSchoolGroupsByCodes: async () => [{ code: '__proto__', school_guid: 'SCHOOL-1' }] }, codes: ['__proto__'] });
     expect(out.stats.found).toBe(1);
     expect(Object.prototype.hasOwnProperty.call(out.schoolMap, '__proto__')).toBe(true);
   });
@@ -234,7 +238,7 @@ describe('lookup failures stop the job before any write', () => {
   function expectFailedCleanly(res, pattern) {
     expect(res.status).toBe(502);
     expect(res.body.status).toBe('failed');
-    expect(res.body.error).toMatch(/No se pudo consultar en i2c el colegio del grupo (AAA111|BBB222) \(GET \/schools-groups\)/);
+    expect(res.body.error).toMatch(/No se pudo consultar en i2c el colegio de los grupos AAA111, BBB222 \(GET \/schools-groups\)/);
     expect(res.body.error).toMatch(/No se ha procesado ninguna fila/);
     if (pattern) {
       expect(res.body.error).toMatch(pattern);
@@ -276,24 +280,26 @@ describe('lookup failures stop the job before any write', () => {
     expectFailedCleanly(await runLive((req) => req.socket.destroy()));
   });
 
-  it('one failing code among many, with concurrency 5: still no writes', async () => {
+  it('one failing request among many, with concurrency 5: still no writes', async () => {
+    // 2000 codes are 20 requests; the one that carries C750 fails.
     raw = createRawI2c(async (req, res) => {
       await sleep(20);
-      if (req.query.code === 'C7') {
+      const codes = codesOf(req);
+      if (codes.includes('C750')) {
         return res.status(500).json({ error: 'boom' });
       }
-      return res.json(page([{ guid: 'g', school_guid: 'S1', code: req.query.code, name: 'n' }]));
+      return res.json(page(codes.map((code) => ({ guid: 'g', school_guid: 'S1', code, name: 'n' }))));
     });
     const baseUrl = await raw.start();
     const rows = [];
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 2000; i++) {
       rows.push(`u${i}@x.com,A,B,Estudiante,C${i},L${i},pw`);
     }
     const res = await request(makeApp(baseUrl, { IMPORT_CONCURRENCY: '5' })).post('/api/import?wait=1').auth(...AUTH).field('live', '1').attach('file', csv(rows), 'u.csv');
     expect(res.status).toBe(502);
-    expect(res.body.error).toMatch(/grupo C7 .*i2c_v2 PR 964/);
+    expect(res.body.error).toMatch(/de los grupos C700, C701, C702 y 97 más .*i2c_v2 PR 964/);
     expect(writes(raw.calls)).toEqual([]);
-    // Stops asking after the failure (only lookups already in flight finish).
+    // Stops asking after the failure (only requests already in flight finish).
     expect(lookups(raw.calls).length).toBeLessThan(20);
   });
 
@@ -305,14 +311,14 @@ describe('lookup failures stop the job before any write', () => {
   // (not "not found", and without failing the whole job); a valid match next
   // to it still wins.
   it('an exact match without school_guid is noted as group-without-school-in-i2c', async () => {
-    const res = await runLive((req, res) => res.json(page([{ guid: 'g', code: req.query.code, name: 'n' }])));
+    const res = await runLive((req, res) => res.json(page(codesOf(req).map((code) => ({ guid: 'g', code, name: 'n' })))));
     expect(res.status).toBe(200);
     expect(res.body.results.every((r) => r.status === 'school-not-mapped' && r.detail.includes('group-without-school-in-i2c'))).toBe(true);
     expect(writes(raw.calls)).toEqual([]);
   });
 
   it('an orphan match next to a valid one does not block the code', async () => {
-    const res = await runLive((req, res) => res.json(page([{ guid: 'g0', code: req.query.code, name: 'n', school_guid: null }, { guid: 'g1', code: req.query.code, name: 'n', school_guid: 'S1' }])));
+    const res = await runLive((req, res) => res.json(page(codesOf(req).flatMap((code) => [{ guid: 'g0', code, name: 'n', school_guid: null }, { guid: 'g1', code, name: 'n', school_guid: 'S1' }]))));
     expect(res.status).toBe(200);
     expect(res.body.schoolLookup).toMatchObject({ notFound: 0 });
     expect(res.body.results.some((r) => r.status === 'school-not-mapped')).toBe(false);
@@ -342,7 +348,8 @@ describe('concurrency, progress and cancel during the lookup', () => {
     throw new Error('timeout waiting for job');
   }
 
-  it('uses the concurrency of the settings for the lookups', async () => {
+  it('uses the concurrency of the settings for the lookup requests', async () => {
+    // 1200 codes are 12 requests of 100.
     raw = createRawI2c(async (req, res) => {
       await sleep(40);
       res.json(page([]));
@@ -350,23 +357,26 @@ describe('concurrency, progress and cancel during the lookup', () => {
     const baseUrl = await raw.start();
     const app = makeApp(baseUrl);
     await request(app).put('/api/settings').auth(...AUTH).send({ concurrency: 3 }).expect(200);
-    const res = await request(app).post('/api/import?wait=1').auth(...AUTH).attach('file', rowsFor(12), 'u.csv').expect(200);
+    const res = await request(app).post('/api/import?wait=1').auth(...AUTH).attach('file', rowsFor(1200), 'u.csv').expect(200);
     expect(raw.stats.maxInFlight).toBe(3);
-    expect(res.body.schoolLookup).toMatchObject({ codes: 12, notFound: 12 });
-    expect(res.body.counts).toEqual({ 'school-not-mapped': 12 });
+    expect(lookups(raw.calls)).toHaveLength(12);
+    expect(res.body.schoolLookup).toMatchObject({ codes: 1200, requests: 12, notFound: 1200 });
+    expect(res.body.counts).toEqual({ 'school-not-mapped': 1200 });
   });
 
   it('shows phase school-lookup while looking up; cancel -> not-processed rows and no writes', async () => {
     raw = createRawI2c(async (req, res) => {
       await sleep(60);
-      res.json(page([{ guid: 'g', school_guid: 'S1', code: req.query.code, name: 'n' }]));
+      res.json(page(codesOf(req).map((code) => ({ guid: 'g', school_guid: 'S1', code, name: 'n' }))));
     });
     const baseUrl = await raw.start();
     const app = makeApp(baseUrl);
-    const started = await request(app).post('/api/import').auth(...AUTH).field('live', '1').attach('file', rowsFor(15), 'u.csv').expect(202);
-    const during = await waitFor(app, started.body.id, (job) => job.progress && job.progress.phase === 'school-lookup' && job.progress.processed >= 2);
+    // 600 codes are 6 requests of 100: the progress moves 100 codes at a time.
+    const started = await request(app).post('/api/import').auth(...AUTH).field('live', '1').attach('file', rowsFor(600), 'u.csv').expect(202);
+    const during = await waitFor(app, started.body.id, (job) => job.progress && job.progress.phase === 'school-lookup' && job.progress.processed >= 100);
     expect(during.status).toBe('running');
-    expect(during.progress.total).toBe(15);
+    expect(during.progress.total).toBe(600);
+    expect(during.progress.processed % 100).toBe(0);
     expect(during.schoolLookup).toBeNull();
     // A second job is refused while the lookup runs.
     await request(app).post('/api/import').auth(...AUTH).attach('file', rowsFor(1), 'u.csv').expect(409);
@@ -374,13 +384,14 @@ describe('concurrency, progress and cancel during the lookup', () => {
     await request(app).post('/api/jobs/' + started.body.id + '/cancel').auth(...AUTH).expect(202);
     const done = await waitFor(app, started.body.id, (job) => job.status !== 'running');
     expect(done.status).toBe('done');
-    expect(done.counts).toEqual({ 'not-processed': 15 });
+    expect(done.counts).toEqual({ 'not-processed': 600 });
     expect(done.schoolLookup.cancelled).toBe(true);
-    expect(lookups(raw.calls).length).toBeLessThan(15);
+    expect(lookups(raw.calls).length).toBeLessThan(6);
+    expect(done.schoolLookup.requests).toBe(lookups(raw.calls).length);
     expect(writes(raw.calls)).toEqual([]);
     // After the lookup the progress is the row phase again (no stale phase).
     expect(done.progress.phase).toBeUndefined();
-    expect(done.progress).toMatchObject({ processed: 15, total: 15 });
+    expect(done.progress).toMatchObject({ processed: 600, total: 600 });
   });
 
   it('cancel during the lookup of a verify job', async () => {
@@ -390,17 +401,17 @@ describe('concurrency, progress and cancel during the lookup', () => {
     });
     const baseUrl = await raw.start();
     const app = makeApp(baseUrl);
-    const started = await request(app).post('/api/verify').auth(...AUTH).attach('file', rowsFor(10), 'u.csv').expect(202);
+    const started = await request(app).post('/api/verify').auth(...AUTH).attach('file', rowsFor(600), 'u.csv').expect(202);
     await waitFor(app, started.body.id, (job) => job.progress && job.progress.phase === 'school-lookup');
     await request(app).post('/api/jobs/' + started.body.id + '/cancel').auth(...AUTH).expect(202);
     const done = await waitFor(app, started.body.id, (job) => job.status !== 'running');
     expect(done.status).toBe('done');
     expect(Object.keys(done.counts)).toEqual(['not-processed']);
-    expect(lookups(raw.calls).length).toBeLessThan(10);
+    expect(lookups(raw.calls).length).toBeLessThan(6);
   });
 });
 
-describe('client.findSchoolGroupsByCode edge cases', () => {
+describe('client.findSchoolGroupsByCodes edge cases', () => {
   function stub(pages) {
     const calls = [];
     return {
@@ -415,14 +426,14 @@ describe('client.findSchoolGroupsByCode edge cases', () => {
 
   it('trims the i2c code and accepts `left` as a string', async () => {
     const axios = stub([{ left: '1', schoolGroups: [{ code: ' x1 ', school_guid: 'S1' }] }, { left: '0', schoolGroups: [{ code: 'X1', school_guid: 'S1' }] }]);
-    const groups = await HTTP_LIB.createClient({ axios, adminToken: 't' }).findSchoolGroupsByCode('X1');
+    const groups = await HTTP_LIB.createClient({ axios, adminToken: 't' }).findSchoolGroupsByCodes(['X1']);
     expect(groups.length).toBe(2);
     expect(axios.calls.map((p) => p.offset)).toEqual(['0', '1']);
   });
 
   it('gives up with a clear error when i2c keeps reporting groups left', async () => {
     const axios = stub(() => ({ left: 5, schoolGroups: [{ code: 'Z', school_guid: 'S' }] }));
-    await expect(HTTP_LIB.createClient({ axios, adminToken: 't' }).findSchoolGroupsByCode('X1')).rejects.toThrow(/demasiados resultados/);
+    await expect(HTTP_LIB.createClient({ axios, adminToken: 't' }).findSchoolGroupsByCodes(['X1'])).rejects.toThrow(/demasiados resultados/);
     expect(axios.calls.length).toBe(20);
   });
 
@@ -431,11 +442,11 @@ describe('client.findSchoolGroupsByCode edge cases', () => {
   // lost and the code is reported "not found" / in one school only.
   it('a full page without `left` is not assumed to be the last one', async () => {
     const full = [];
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < 500; i++) {
       full.push({ code: 'N' + i, name: 'x1 ' + i, school_guid: 'SN' });
     }
     const axios = stub((params) => (params.offset === '0' ? { schoolGroups: full } : { schoolGroups: [{ code: 'X1', school_guid: 'S1' }] }));
-    const groups = await HTTP_LIB.createClient({ axios, adminToken: 't' }).findSchoolGroupsByCode('X1');
+    const groups = await HTTP_LIB.createClient({ axios, adminToken: 't' }).findSchoolGroupsByCodes(['X1']);
     expect(groups.map((g) => g.school_guid)).toEqual(['S1']);
   });
 });

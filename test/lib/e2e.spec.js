@@ -65,10 +65,10 @@ describe('service end to end against a fake i2c', () => {
   it('dry-run only logs in and asks the schools: nothing is written', async () => {
     const res = await post(makeApp(), '/api/import?wait=1', USERS).expect(200);
 
-    // One login, then one GET /schools-groups per distinct code of the valid rows.
-    expect(mock.calls.map((call) => `${call.method} ${call.url.split('?')[0]}`)).toEqual(['POST /login'].concat(Array(4).fill('GET /schools-groups')));
-    expect(mock.calls.filter(isLookup).map((call) => new URL('http://x' + call.url).searchParams.get('code'))).toEqual(['G1', 'G2', 'ZZ', 'H1']);
-    expect(res.body.schoolLookup).toEqual({ codes: 4, found: 3, notFound: 1, noSchool: 0, ambiguous: 0, invalid: 0, tooMany: 0, cancelled: false });
+    // One login, then one GET /schools-groups with the distinct codes of the valid rows.
+    expect(mock.calls.map((call) => `${call.method} ${call.url.split('?')[0]}`)).toEqual(['POST /login', 'GET /schools-groups']);
+    expect(mock.calls.filter(isLookup).map((call) => new URL('http://x' + call.url).searchParams.get('code'))).toEqual(['G1,G2,ZZ,H1']);
+    expect(res.body.schoolLookup).toEqual({ codes: 4, requests: 1, found: 3, notFound: 1, noSchool: 0, ambiguous: 0, invalid: 0, tooMany: 0, cancelled: false });
     expect(res.body.totalRows).toBe(10);
     expect(res.body.progress).toEqual({ processed: 9, total: 9 });
     expect(res.body.counts).toEqual({ 'dry-run': 6, 'skipped-duplicate': 1, 'skipped-unknown-role': 1, 'school-not-mapped': 1, 'skipped-invalid': 1 });
@@ -94,8 +94,8 @@ describe('service end to end against a fake i2c', () => {
     expect(res.body.results.map((row) => row.email)).toEqual(['ANA@X.COM', 'ana@x.com', 'bob@x.com', 'conserje@x.com', 'nomap@x.com', 'short@x.com', 'createerr@x.com', 'http500@x.com', 'noguid@x.com', 'expired@x.com']);
 
     // The schools are asked right after the login, before any write.
-    expect(mock.calls.slice(1, 5).every(isLookup)).toBe(true);
-    expect(mock.calls.slice(5).some(isLookup)).toBe(false);
+    expect(isLookup(mock.calls[1])).toBe(true);
+    expect(mock.calls.slice(2).some(isLookup)).toBe(false);
     const calls = mock.calls.filter(notLookup);
 
     // Exact wire format.
@@ -140,8 +140,8 @@ describe('service end to end against a fake i2c', () => {
     expect(rows['expired@x.com']).toMatchObject({ status: 'mismatch', detail: 'license-not-found(EXPIRED)' });
     expect(rows['nomap@x.com'].status).toBe('school-not-mapped');
     expect(res.body.links.duplicates).toBeNull();
-    // Verify asks i2c the schools too, once per code.
-    expect(mock.calls.filter(isLookup)).toHaveLength(4);
+    // Verify asks i2c the schools too, in one request.
+    expect(mock.calls.filter(isLookup)).toHaveLength(1);
 
     expect(mock.calls.filter((call) => call.method !== 'GET').map((call) => call.url)).toEqual(['/login']);
     expect(mock.calls).toContainEqual({ method: 'GET', url: '/front/school-admin/SCHOOL-1/students?search=ana%40x.com&pageSize=50', authorization: 'JWT-ADMIN', body: undefined });
@@ -222,7 +222,7 @@ describe('service end to end against a fake i2c', () => {
     for (const path of ['/api/import?wait=1', '/api/verify?wait=1']) {
       const res = await post(app, path, USERS, { live: '1' }).expect(502);
       expect(res.body.status).toBe('failed');
-      expect(res.body.error).toMatch(/No se pudo consultar en i2c el colegio del grupo G1 \(GET \/schools-groups\).*No se ha procesado ninguna fila/);
+      expect(res.body.error).toMatch(/No se pudo consultar en i2c el colegio de los grupos G1, G2, ZZ y 1 más \(GET \/schools-groups\).*No se ha procesado ninguna fila/);
       expect(res.body.results).toBeUndefined();
     }
     expect(mock.calls.every(isLookup)).toBe(true);

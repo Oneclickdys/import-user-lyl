@@ -92,11 +92,11 @@ describe('verifyRunner.runVerify', () => {
     ]);
     expect(out.allOk).toBe(false);
     expect(progress[progress.length - 1]).toEqual({ processed: 8, total: 8 });
-    // The lookup comes first: one event per distinct code of the valid rows.
-    expect(client.lookups).toEqual(['G1', 'G2', 'GONE', 'ZZ']);
-    expect(progress.slice(0, 4)).toEqual([1, 2, 3, 4].map((processed) => ({ phase: 'school-lookup', processed, total: 4 })));
-    expect(progress[4]).toEqual({ processed: 0, total: 8 });
-    expect(out.schoolLookup).toEqual({ codes: 4, found: 3, notFound: 1, noSchool: 0, ambiguous: 0, invalid: 0, tooMany: 0, cancelled: false });
+    // The lookup comes first: one request for the distinct codes of the valid rows, with an event before and after it.
+    expect(client.lookupRequests).toEqual([['G1', 'G2', 'GONE', 'ZZ']]);
+    expect(progress.slice(0, 2)).toEqual([0, 4].map((processed) => ({ phase: 'school-lookup', processed, total: 4 })));
+    expect(progress[2]).toEqual({ processed: 0, total: 8 });
+    expect(out.schoolLookup).toEqual({ codes: 4, requests: 1, found: 3, notFound: 1, noSchool: 0, ambiguous: 0, invalid: 0, tooMany: 0, cancelled: false });
     // Students vs teachers resource is picked from the role guid.
     expect(client.calls).toContainEqual(['findSchoolUser', 'S1', 'R01', 'a@x.com']);
     expect(client.calls).toContainEqual(['findSchoolUser', 'S1', 'R02', 't@x.com']);
@@ -151,18 +151,18 @@ describe('verifyRunner.runVerify', () => {
 
   it('rejects, checking no row, when the school lookup fails', async () => {
     const client = recordingClient({
-      async findSchoolGroupsByCode() {
+      async findSchoolGroupsByCodes() {
         const err = new Error('Request failed with status code 404');
         err.response = { status: 404, data: 'Cannot GET /schools-groups' };
         throw err;
       }
     });
-    await expect(runVerify({ client, csvString: CSV })).rejects.toThrow(/colegio del grupo G1 \(GET \/schools-groups\).*No se ha procesado ninguna fila/);
+    await expect(runVerify({ client, csvString: CSV })).rejects.toThrow(/colegio (del grupo G1|de los grupos G1(, \w+)*) \(GET \/schools-groups\).*No se ha procesado ninguna fila/);
     expect(client.calls).toEqual([]);
   });
 
   it('a row whose codes are in different schools is school-not-mapped', async () => {
-    const client = recordingClient({ findSchoolGroupsByCode: async (code) => [{ code, school_guid: code === 'G1' ? 'S1' : 'S2' }] });
+    const client = recordingClient({ findSchoolGroupsByCodes: async (codes) => codes.map((code) => ({ code, school_guid: code === 'G1' ? 'S1' : 'S2' })) });
     const csv = [HEADER, 'a@x.com,Ann,Lee,Estudiante,"G1,G2",L1,pw'].join('\n');
     const out = await runVerify({ client, csvString: csv });
     expect(out.results).toEqual([{ email: 'a@x.com', name: 'Ann', status: STATUS.SCHOOL_NOT_MAPPED, detail: 'groups-in-several-schools(G1: S1; G2: S2)' }]);

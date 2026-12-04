@@ -52,9 +52,10 @@ describe('importRunner.runImport', () => {
     });
     expect(out.skippedDuplicates).toEqual([{ email: 'A@x.com', name: 'Dup', detail: 'duplicate-in-file' }]);
     expect(progress[progress.length - 1]).toEqual({ processed: 5, total: 5 });
-    // The school of each code of the valid rows was asked to i2c, once.
+    // The school of each code of the valid rows was asked to i2c, once, in one request.
     expect(client.lookups).toEqual(['G1', 'G2', 'ZZ']);
-    expect(out.schoolLookup).toEqual({ codes: 3, found: 2, notFound: 1, noSchool: 0, ambiguous: 0, invalid: 0, tooMany: 0, cancelled: false });
+    expect(client.lookupRequests).toEqual([['G1', 'G2', 'ZZ']]);
+    expect(out.schoolLookup).toEqual({ codes: 3, requests: 1, found: 2, notFound: 1, noSchool: 0, ambiguous: 0, invalid: 0, tooMany: 0, cancelled: false });
     expect(out.results.find((r) => r.email === 'd@x.com').detail).toBe('no-school-for-group(ZZ: group-code-not-found-in-i2c)');
   });
 
@@ -115,11 +116,11 @@ describe('importRunner.runImport', () => {
     const progress = [];
     const out = await runImport({ client: fakeClient(), csvString: csv, live: true, concurrency: 3, onProgress: (p) => progress.push(p) });
 
-    // First the school lookup (one event per group code), then the rows.
+    // First the school lookup (one event at the start and one per batch of group codes), then the rows.
     const lookup = progress.filter((p) => p.phase === 'school-lookup');
     const rows = progress.filter((p) => p.phase === undefined);
     expect(progress.slice(0, lookup.length)).toEqual(lookup);
-    expect(lookup).toEqual([1, 2, 3].map((processed) => ({ phase: 'school-lookup', processed, total: 3 })));
+    expect(lookup).toEqual([0, 3].map((processed) => ({ phase: 'school-lookup', processed, total: 3 })));
     expect(rows[0]).toEqual({ processed: 0, total: 5 });
     expect(rows.map((p) => p.processed)).toEqual([0, 1, 2, 3, 4, 5]);
     expect(out.totalRows).toBe(6);
@@ -214,7 +215,7 @@ describe('importRunner school lookup', () => {
   });
 
   it('reports a code that i2c has in several schools, without guessing', async () => {
-    const client = fakeClient({ findSchoolGroupsByCode: async (code) => [{ code, school_guid: 'S1' }, { code, school_guid: 'S2' }] });
+    const client = fakeClient({ findSchoolGroupsByCodes: async (codes) => codes.flatMap((code) => [{ code, school_guid: 'S1' }, { code, school_guid: 'S2' }]) });
     const out = await runImport({ client, csvString: one('G1'), live: true });
     expect(out.results[0]).toMatchObject({ status: STATUS.SCHOOL_NOT_MAPPED, detail: 'no-school-for-group(G1: group-code-in-several-schools(S1|S2))' });
     expect(out.schoolLookup).toMatchObject({ codes: 1, found: 0, ambiguous: 1 });
@@ -223,17 +224,17 @@ describe('importRunner school lookup', () => {
 
   it('rejects without writing anything when the lookup fails', async () => {
     const client = fakeClient({
-      async findSchoolGroupsByCode(code) {
-        if (code === 'G2') {
+      async findSchoolGroupsByCodes(codes) {
+        if (codes.includes('G2')) {
           const err = new Error('Request failed with status code 500');
           err.response = { status: 500, data: { error: 'boom' } };
           throw err;
         }
-        return [{ code, school_guid: 'SCHOOL-1' }];
+        return codes.map((code) => ({ code, school_guid: 'SCHOOL-1' }));
       }
     });
     const csv = [HEADER, 'a@x.com,A,B,Estudiante,G1,L1,pw', 'b@x.com,A,B,Estudiante,G2,L2,pw'].join('\n');
-    await expect(runImport({ client, csvString: csv, live: true })).rejects.toThrow(/colegio del grupo G2 \(GET \/schools-groups\).*No se ha procesado ninguna fila/);
+    await expect(runImport({ client, csvString: csv, live: true })).rejects.toThrow(/colegio de los grupos G1, G2 \(GET \/schools-groups\).*No se ha procesado ninguna fila/);
     expect(client.calls).toEqual([]);
   });
 
@@ -245,22 +246,45 @@ describe('importRunner school lookup', () => {
     ];
     const out = await runImport({ client, sources });
     // ZZ only appears in a duplicate row, which is not processed.
-    expect(client.lookups).toEqual(['G1', 'G2']);
-    expect(out.schoolLookup).toMatchObject({ codes: 2, found: 2 });
+    expect(client.lookupRequests).toEqual([['G1', 'G2']]);
+    expect(out.schoolLookup).toMatchObject({ codes: 2, requests: 1, found: 2 });
   });
 
   it('a cancel during the lookup leaves every row not-processed and writes nothing', async () => {
+    // 150 codes are two requests: the cancel arrives during the first one.
+    let cancelled = false;
+    const requests = [];
+    const client = fakeClient({
+      async findSchoolGroupsByCodes(codes) {
+        requests.push(codes.length);
+        cancelled = true;
+        return codes.map((code) => ({ code, school_guid: 'SCHOOL-1' }));
+      }
+    });
+    const lines = [HEADER];
+    for (let i = 0; i < 150; i++) {
+      lines.push(`u${i}@x.com,A,B,Estudiante,G${i},L${i},pw`);
+    }
+    const out = await runImport({ client, csvString: lines.join('\n'), live: true, isCancelled: () => cancelled });
+    expect(requests).toEqual([100]);
+    expect(out.results.map((r) => r.status)).toEqual(Array(150).fill(STATUS.NOT_PROCESSED));
+    expect(out.schoolLookup).toMatchObject({ requests: 1, found: 100, cancelled: true });
+    expect(client.calls).toEqual([]);
+  });
+
+  it('a cancel during the only lookup request still leaves every row not-processed', async () => {
     let cancelled = false;
     const client = fakeClient({
-      async findSchoolGroupsByCode(code) {
+      async findSchoolGroupsByCodes(codes) {
         cancelled = true;
-        return [{ code, school_guid: 'SCHOOL-1' }];
+        return codes.map((code) => ({ code, school_guid: 'SCHOOL-1' }));
       }
     });
     const csv = [HEADER, 'a@x.com,A,B,Estudiante,G1,L1,pw', 'b@x.com,A,B,Estudiante,G2,L2,pw'].join('\n');
     const out = await runImport({ client, csvString: csv, live: true, isCancelled: () => cancelled });
     expect(out.results.map((r) => r.status)).toEqual([STATUS.NOT_PROCESSED, STATUS.NOT_PROCESSED]);
-    expect(out.schoolLookup.cancelled).toBe(true);
+    // The lookup itself was complete (one request), so it is not flagged as cut short.
+    expect(out.schoolLookup).toMatchObject({ requests: 1, found: 2, cancelled: false });
     expect(client.calls).toEqual([]);
   });
 });
